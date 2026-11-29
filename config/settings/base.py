@@ -260,6 +260,10 @@ AGENT_MAX_TOOL_ROUNDS = _int_env("AGENT_MAX_TOOL_ROUNDS", 12)
 # A conversation idle for longer than this starts a fresh thread; saved
 # memories and LifeOS data carry over, the chat history does not.
 AGENT_THREAD_IDLE_HOURS = _int_env("AGENT_THREAD_IDLE_HOURS", 8)
+# Ask chat history: after a web chat's first reply, a small model names it in
+# a few words; until then (or if it fails) the first message is the title.
+AGENT_CHAT_TITLES_ENABLED = _bool_env("AGENT_CHAT_TITLES_ENABLED", True)
+AGENT_TITLE_MODEL = os.environ.get("AGENT_TITLE_MODEL", "claude-haiku-5-5")
 
 
 # ---------------------------------------------------------------------------

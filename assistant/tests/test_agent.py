@@ -36,6 +36,8 @@ AGENT_SETTINGS = {
     "AGENT_EFFORT": "medium",
     "AGENT_MAX_TOOL_ROUNDS": 12,
     "AGENT_THREAD_IDLE_HOURS": 8,
+    # Tests that want chat titles turn them on with a fake that answers the title call.
+    "AGENT_CHAT_TITLES_ENABLED": False,
 }
 
 

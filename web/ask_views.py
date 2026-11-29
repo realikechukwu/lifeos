@@ -679,6 +679,7 @@ def _history_row(thread: AgentThread, today, *, active_id: int | None) -> dict:
         "snippet": None,
         "when": _history_when(thread.last_activity_at, today),
         "is_active": thread.id == active_id,
+        "is_pinned": thread.pinned_at is not None,
     }
 
 
@@ -686,7 +687,7 @@ def _history_context(user, *, active_id: int | None = None, query: str = "") -> 
     """The history list: date groups of recent chats, or search results."""
     today = timezone.localdate()
     query = " ".join(str(query or "").split())[:100]
-    fields = ("id", "title", "preview", "last_activity_at")
+    fields = ("id", "title", "preview", "last_activity_at", "pinned_at")
     if query:
         chats = list(
             _web_chats(user)
@@ -707,8 +708,13 @@ def _history_context(user, *, active_id: int | None = None, query: str = "") -> 
             "history_groups": [],
         }
 
-    chats = list(_web_chats(user).only(*fields).order_by("-last_activity_at")[:HISTORY_LIMIT + 1])
+    pinned = list(_web_chats(user).filter(pinned_at__isnull=False).only(*fields).order_by("-pinned_at"))
+    chats = list(
+        _web_chats(user).filter(pinned_at__isnull=True).only(*fields).order_by("-last_activity_at")[:HISTORY_LIMIT + 1]
+    )
     groups: list[dict] = []
+    if pinned:
+        groups.append({"label": "Pinned", "rows": [_history_row(chat, today, active_id=active_id) for chat in pinned]})
     for chat in chats[:HISTORY_LIMIT]:
         label = _history_group(chat.last_activity_at, today)
         if not groups or groups[-1]["label"] != label:
@@ -890,6 +896,21 @@ def ask_rename(request, pk):
 
 @login_required
 @require_POST
+def ask_pin(request, pk):
+    """Pin a chat to the top of the history list, or unpin it."""
+    _require_web_chat_enabled()
+    if _web_account_for(request.user) is None:
+        return HttpResponse("Ask isn't set up for your account yet.", status=403)
+
+    head = chain_head(_own_web_chat(request.user, pk))
+    pinned_at = None if head.pinned_at else timezone.now()
+    AgentThread.objects.filter(pk=head.pk).update(pinned_at=pinned_at)
+    messages.success(request, "Chat pinned." if pinned_at else "Chat unpinned.")
+    return redirect(_safe_next(request, reverse("web:ask_chat", args=[head.pk])))
+
+
+@login_required
+@require_POST
 def ask_delete(request, pk):
     """Permanently delete a chat: its messages, photos, uploaded-file text,
     suggestions and Word documents. Things it added to LifeOS stay."""
@@ -967,6 +988,8 @@ def ask_updates(request):
         "last_message_id": last_message_id,
         "polling": active_job is not None,
         "failed": failed_job is not None,
+        # A new chat gets its title with the first reply, so the header can show it.
+        "title": thread.title if thread is not None else "",
     })
 
 

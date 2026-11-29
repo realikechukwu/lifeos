@@ -835,6 +835,8 @@ class AgentThread(models.Model):
     continues = models.OneToOneField(
         "self", on_delete=models.SET_NULL, null=True, blank=True, related_name="continued_by"
     )
+    # Pinned chats sit at the top of the Ask history list, newest pin first.
+    pinned_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-last_activity_at"]

@@ -29,8 +29,14 @@ from .documents import (
     upload_context,
     upload_mime,
 )
-from .history import chain_head, earlier_chat_text, refresh_thread_index_quietly, thread_chain
-from .loop import PROMPT_VERSION, append_input, run_turn
+from .history import (
+    chain_head,
+    earlier_chat_text,
+    refresh_thread_index_quietly,
+    thread_chain,
+    write_title_quietly,
+)
+from .loop import PROMPT_VERSION, _client, append_input, run_turn
 from .photos import DEFAULT_CAPTION, IMAGE_MIMES, MAX_PHOTO_BYTES
 from .proposals import ToolInputError, context_outcomes
 from .tools import ToolContext
@@ -150,6 +156,7 @@ def resume_thread(user, thread: AgentThread) -> AgentThread:
             title_source=head.title_source,
             preview=head.preview,
             search_text=head.search_text,
+            pinned_at=head.pinned_at,
         )
 
 
@@ -519,3 +526,6 @@ def process_web_jobs(jobs: list[AgentJob], *, client=None) -> None:
         }
         AgentJob.objects.filter(pk=job.pk).update(reply_text=job.reply_text, reply_metadata=job.reply_metadata)
         job.document_deliveries.filter(sent_at__isnull=True).update(sent_at=timezone.now())
+        # After the reply is saved, so naming the chat never delays it.
+        if settings.AGENT_CHAT_TITLES_ENABLED:
+            write_title_quietly(thread, client or _client())

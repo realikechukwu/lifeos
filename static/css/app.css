@@ -1247,7 +1247,7 @@ dialog.drawer.is-left {
 }
 .ask-history-row:hover { background: var(--fill); }
 .ask-history-row.is-active { background: color-mix(in srgb, var(--accent) 12%, var(--bg)); }
-.ask-history-item.is-open .ask-history-row { transform: translateX(-128px); border-radius: var(--r-sm) 0 0 var(--r-sm); }
+.ask-history-item.is-open .ask-history-row { transform: translateX(-192px); border-radius: var(--r-sm) 0 0 var(--r-sm); }
 /* Behind the row on touch screens; revealed by a swipe. */
 .ask-history-actions { position: absolute; inset: 0 0 0 auto; display: flex; }
 .ask-history-act {
@@ -1262,6 +1262,11 @@ dialog.drawer.is-left {
   font: 600 12px/1 var(--font);
   cursor: pointer;
 }
+/* Transparent until a swipe, so their colours don't show at the row's rounded edges. */
+.ask-history-actions { opacity: 0; }
+.ask-history-item.is-open .ask-history-actions,
+.ask-history-item.is-dragging .ask-history-actions { opacity: 1; }
+.ask-history-act.is-pin { background: var(--accent-fill); }
 .ask-history-act.is-rename { background: var(--neutral-fill); }
 .ask-history-act.is-delete { background: var(--danger-fill); }
 /* With a mouse: small buttons over the row's end on hover or keyboard focus. */
@@ -1288,6 +1293,27 @@ dialog.drawer.is-left {
 .ask-history-empty { display: flex; flex-direction: column; gap: 4px; padding: 24px 12px; font-size: 15px; line-height: 1.45; color: var(--text-2); text-wrap: pretty; }
 .ask-history-empty-title { font-size: 17px; font-weight: 600; color: var(--text); }
 .ask-history-page { margin-top: 8px; }
+
+/* Wide screens: the chat list stays open beside the conversation. A closed
+   dialog is only hidden by the browser's own stylesheet, so showing it here
+   needs no script and nothing jumps once the page loads. */
+@media (min-width: 1024px) {
+  dialog.ask-history:not([open]) {
+    display: flex;
+    flex-direction: column;
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: 320px;
+    height: 100dvh;
+    margin: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .is-ask .ask-shell { margin-left: 320px; }
+  body.is-ask .toasts { left: calc(50% + 160px); }
+  .ask-header-actions [data-open-dialog="askHistory"],
+  dialog.ask-history:not([open]) [data-close-dialog] { display: none; }
+}
 
 .ask-messages {
   flex: 1;

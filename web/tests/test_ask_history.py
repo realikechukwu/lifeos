@@ -4,6 +4,7 @@ list, past chats and search. No live network calls."""
 from datetime import timedelta
 import importlib
 import json
+from types import SimpleNamespace
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
@@ -16,7 +17,7 @@ from assistant.agent.history import refresh_thread_index, summarise
 from assistant.agent.loop import PROMPT_VERSION
 from assistant.agent.web import close_thread
 from assistant.agent.worker import claim_next_jobs, run_jobs
-from assistant.tests.test_agent import FakeClient, reply, text, tool_use
+from assistant.tests.test_agent import FakeClient, reply, server_error, text, tool_use
 from core.models import (
     AgentJob,
     AgentMemory,
@@ -497,3 +498,132 @@ class RenameAndDeleteChatTests(TestCase):
         self.assertContains(page, f'data-rename-url="{reverse("web:ask_rename", args=[chat.pk])}"')
         self.assertContains(page, f'data-delete-url="{reverse("web:ask_delete", args=[chat.pk])}"')
         self.assertContains(page, 'id="askChatSheet"')
+
+
+class TitleFakeClient(FakeClient):
+    """A FakeClient that also answers the small title call (messages.create)."""
+
+    def __init__(self, *responses, title=None):
+        super().__init__(*responses)
+        self.title_calls = []
+        title_reply = title if title is not None else reply(text("Boiler service booking"))
+
+        def create(**kwargs):
+            self.title_calls.append(kwargs)
+            if isinstance(title_reply, Exception):
+                raise title_reply
+            return title_reply
+
+        self.messages = SimpleNamespace(create=create)
+
+
+@override_settings(**{**WEB_ASK_SETTINGS, "AGENT_CHAT_TITLES_ENABLED": True, "AGENT_TITLE_MODEL": "claude-haiku-5-5"})
+class ChatTitleTests(TestCase):
+    def setUp(self):
+        self.ike = User.objects.create_user(username="ike", password="pw123456!")
+        WebAccount.objects.create(user=self.ike, role=HouseholdMember.Role.IKE)
+        self.client.force_login(self.ike)
+
+    def turn(self, message, client):
+        self.client.post(reverse("web:ask_send"), {"message": message}, **FRAGMENT)
+        run_jobs(claim_next_jobs(), client=client)
+        return AgentThread.objects.get(web_user=self.ike, closed_at__isnull=True)
+
+    def test_claude_names_the_chat_after_its_first_reply(self):
+        client = TitleFakeClient(reply(text("They can come Tuesday at 8am for £85.")))
+        thread = self.turn("Can you find the boiler service quote in my email?", client)
+
+        self.assertEqual(thread.title, "Boiler service booking")
+        self.assertEqual(thread.title_source, AgentThread.TitleSource.CLAUDE)
+        self.assertEqual(AgentJob.objects.get().status, AgentJob.Status.DONE)
+        call = client.title_calls[0]
+        self.assertEqual(call["model"], "claude-haiku-5-5")
+        self.assertEqual(call["output_config"], {"effort": "low"})
+        self.assertNotIn("temperature", call)
+        sent = call["messages"][0]["content"]
+        self.assertIn("Person: Can you find the boiler service quote in my email?", sent)
+        self.assertIn("LifeOS: They can come Tuesday at 8am for £85.", sent)
+
+        updates = self.client.get(reverse("web:ask_updates"), {"after": 0}).json()
+        self.assertEqual(updates["title"], "Boiler service booking")
+
+        # Later turns don't ask again.
+        self.turn("Book it", TitleFakeClient(reply(text("Done."))))
+        self.assertEqual(len(client.title_calls), 1)
+        thread.refresh_from_db()
+        self.assertEqual(thread.title, "Boiler service booking")
+
+    def test_later_turns_skip_the_title_call(self):
+        self.turn("Can you find the boiler service quote?", TitleFakeClient(reply(text("£85."))))
+        second = TitleFakeClient(reply(text("Done.")))
+        self.turn("Book it", second)
+        self.assertEqual(second.title_calls, [])
+
+    def test_a_name_the_person_chose_is_never_replaced(self):
+        self.turn("Boiler quote?", TitleFakeClient(reply(text("£85.")), title=reply(text("..."))))
+        thread = AgentThread.objects.get(web_user=self.ike)
+        AgentThread.objects.filter(pk=thread.pk).update(title="Boiler", title_source=AgentThread.TitleSource.USER)
+        client = TitleFakeClient(reply(text("Booked.")))
+        self.turn("Book it", client)
+        thread.refresh_from_db()
+        self.assertEqual(thread.title, "Boiler")
+        self.assertEqual(client.title_calls, [])
+
+    def test_a_failed_or_unusable_title_leaves_the_first_message_title(self):
+        for title in (server_error(), reply(text("x"), stop_reason="refusal"), reply(text(""))):
+            AgentThread.objects.all().delete()
+            AgentJob.objects.all().delete()
+            thread = self.turn("Can you find the boiler quote?", TitleFakeClient(reply(text("£85.")), title=title))
+            self.assertEqual(thread.title, "Can you find the boiler quote?")
+            self.assertEqual(thread.title_source, AgentThread.TitleSource.AUTO)
+            self.assertEqual(AgentJob.objects.get().status, AgentJob.Status.DONE)
+
+    @override_settings(AGENT_CHAT_TITLES_ENABLED=False)
+    def test_titles_can_be_switched_off(self):
+        client = TitleFakeClient(reply(text("£85.")))
+        thread = self.turn("Boiler quote?", client)
+        self.assertEqual(client.title_calls, [])
+        self.assertEqual(thread.title_source, AgentThread.TitleSource.AUTO)
+
+
+@override_settings(**WEB_ASK_SETTINGS)
+class PinChatTests(TestCase):
+    def setUp(self):
+        self.ike = User.objects.create_user(username="ike", password="pw123456!")
+        self.wife = User.objects.create_user(username="wife", first_name="Ada", password="pw123456!")
+        WebAccount.objects.create(user=self.ike, role=HouseholdMember.Role.IKE)
+        WebAccount.objects.create(user=self.wife, role=HouseholdMember.Role.WIFE)
+        self.role = HouseholdMember.Role.IKE
+        self.client.force_login(self.ike)
+
+    def test_pinned_chats_sit_at_the_top_until_unpinned(self):
+        make_chat(self.ike, self.role, turns=[("What's on today?", "Clinic.")])
+        old = make_chat(self.ike, self.role, turns=[("Car insurance renewal", "2 Nov.")], days_ago=40)
+        url = reverse("web:ask_pin", args=[old.pk])
+        self.assertEqual(self.client.get(url).status_code, 405)
+
+        self.assertRedirects(self.client.post(url, {"next": reverse("web:ask")}), reverse("web:ask"), fetch_redirect_response=False)
+        old.refresh_from_db()
+        self.assertIsNotNone(old.pinned_at)
+        page = self.client.get(reverse("web:ask")).content.decode()
+        self.assertIn("Chat pinned.", page)
+        pinned_label = page.index('id="askHistoryGroup1">Pinned<')
+        self.assertLess(pinned_label, page.index(">Car insurance renewal<"))
+        self.assertLess(page.index(">Car insurance renewal<"), page.index('id="askHistoryGroup2">Today<'))
+        self.assertEqual(page.count(f'href="{reverse("web:ask_chat", args=[old.pk])}"'), 1)
+        self.assertIn('data-pinned="true"', page)
+
+        self.assertContains(self.client.get(reverse("web:ask_chat", args=[old.pk])), "Unpin chat")
+        self.client.post(url)
+        old.refresh_from_db()
+        self.assertIsNone(old.pinned_at)
+        self.assertNotContains(self.client.get(reverse("web:ask")), ">Pinned<")
+
+    def test_pins_are_private_and_survive_carrying_on(self):
+        wifes = make_chat(self.wife, HouseholdMember.Role.WIFE, turns=[("Private", "Answer.")])
+        self.assertEqual(self.client.post(reverse("web:ask_pin", args=[wifes.pk])).status_code, 404)
+
+        past = make_chat(self.ike, self.role, turns=[("Car insurance?", "2 Nov.")], days_ago=30)
+        AgentThread.objects.filter(pk=past.pk).update(prompt_version="older", pinned_at=timezone.now())
+        self.client.post(reverse("web:ask_send"), {"message": "Did I renew?", "chat": past.pk}, **FRAGMENT)
+        self.assertIsNotNone(AgentThread.objects.get(continues=past).pinned_at)
