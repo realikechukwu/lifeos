@@ -62,6 +62,7 @@
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --tabbar-h: 60px;
   --ease: cubic-bezier(0.2, 0.7, 0.3, 1);
+  --sheet-ease: cubic-bezier(0.32, 0.72, 0, 1);
 
   accent-color: var(--accent-fill);
 }
@@ -1143,7 +1144,11 @@ details.setup[open] .chev { transform: rotate(180deg); }
 
 /* 12. Ask (chat) -------------------------------------------------------------- */
 
-body.is-ask { height: 100dvh; }
+body.is-ask {
+  height: 100dvh;
+  /* Ask moves as one sheet when it opens and closes (section 13). */
+  view-transition-name: ask-sheet;
+}
 body.is-ask .toasts {
   left: 50%;
   bottom: calc(138px + env(safe-area-inset-bottom, 0px));
@@ -1565,7 +1570,25 @@ dialog.drawer.is-left {
   dialog.drawer.is-left[open] { animation-name: drawer-in-left; }
   dialog.drawer[open] .app-grid > li { animation: tile-in 0.36s var(--ease) both; animation-delay: calc(80ms + var(--i, 0) * 30ms); }
   .toast { animation: toast-in 0.24s var(--ease); }
+
+  /* Ask is a sheet: it slides up over the page you opened it from, and the
+     down chevron (or Back) slides it away again. The sheet existing on only
+     one side of a navigation is what makes it an opening or a closing. */
+  ::view-transition-group(ask-sheet) { z-index: 2; }
+  ::view-transition-new(ask-sheet):only-child { animation: ask-sheet-in 0.44s var(--sheet-ease) both; }
+  ::view-transition-old(ask-sheet):only-child { animation: ask-sheet-out 0.34s var(--sheet-ease) both; }
+  /* Hold the page underneath still instead of cross-fading it. These types
+     come from the pagereveal script in base.html; browsers without the
+     Navigation API keep the cross-fade and still get the slide. */
+  html:active-view-transition-type(ask-open)::view-transition-old(root),
+  html:active-view-transition-type(ask-open)::view-transition-old(tabbar) { animation: none; }
+  html:active-view-transition-type(ask-open)::view-transition-new(root) { animation: none; opacity: 0; }
+  html:active-view-transition-type(ask-close)::view-transition-old(root),
+  html:active-view-transition-type(ask-close)::view-transition-new(root),
+  html:active-view-transition-type(ask-close)::view-transition-new(tabbar) { animation: none; }
 }
+@keyframes ask-sheet-in { from { transform: translateY(100%); } }
+@keyframes ask-sheet-out { to { transform: translateY(100%); } }
 @keyframes sheet-in { from { transform: translateY(32px); opacity: 0; } }
 @keyframes drawer-in { from { transform: translateX(100%); } }
 @keyframes drawer-in-left { from { transform: translateX(-100%); } }

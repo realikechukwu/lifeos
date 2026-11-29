@@ -45,6 +45,28 @@
   <meta name="msapplication-TileImage" content="{% static 'icons/app-icon-192.png' %}">
   <link rel="stylesheet" href="{% static 'css/app.css' %}">
   <script src="{% static 'js/app.js' %}" defer></script>
+  <script>
+    // Ask slides up as a sheet over the page it was opened from and back down
+    // when closed. CSS moves the sheet (app.css, section 13); this only tells
+    // the page underneath to hold still. pagereveal fires before first render,
+    // so the listener has to be registered here, not in the deferred app.js.
+    (function () {
+      var ask = "{% url 'web:ask' %}";
+      function isAskSheet(url) {
+        var path = new URL(url, location.href).pathname;
+        return path === ask || path.indexOf(ask + "c/") === 0;
+      }
+      window.addEventListener("pagereveal", function (event) {
+        var activation = window.navigation && window.navigation.activation;
+        var from = activation && activation.from;
+        if (!event.viewTransition || !event.viewTransition.types || !from || !from.url) return;
+        var wasAsk = isAskSheet(from.url);
+        var isAsk = isAskSheet(location.href);
+        if (isAsk && !wasAsk) event.viewTransition.types.add("ask-open");
+        else if (wasAsk && !isAsk) event.viewTransition.types.add("ask-close");
+      });
+    })();
+  </script>
   {% block extra_head %}{% endblock %}
 </head>
 <body{% block body_class %}{% endblock %}>
