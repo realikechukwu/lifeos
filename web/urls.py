@@ -18,6 +18,7 @@ urlpatterns = [
     path("ask/history/", ask_views.ask_history, name="ask_history"),
     path("ask/c/<int:pk>/", ask_views.ask_chat, name="ask_chat"),
     path("ask/c/<int:pk>/rename/", ask_views.ask_rename, name="ask_rename"),
+    path("ask/c/<int:pk>/pin/", ask_views.ask_pin, name="ask_pin"),
     path("ask/c/<int:pk>/delete/", ask_views.ask_delete, name="ask_delete"),
     path("ask/retry/<int:pk>/", ask_views.ask_retry, name="ask_retry"),
     path("ask/proposals/confirm-all/", ask_views.ask_proposals_confirm_all, name="ask_proposals_confirm_all"),

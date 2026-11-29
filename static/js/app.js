@@ -322,6 +322,8 @@
           messages.querySelectorAll("[data-ask-typing], [data-ask-error]").forEach(function (el) { el.remove(); });
           appendHtml(data.html);
         }
+        var title = document.getElementById("askTitle");
+        if (data.title && title && title.textContent !== data.title) title.textContent = data.title;
         if (data.polling) {
           schedulePoll();
         } else {
@@ -505,10 +507,14 @@
     if (!sheet) return;
     var renameForm = document.getElementById("askRenameForm");
     var deleteForm = document.getElementById("askDeleteForm");
+    var pinForm = document.getElementById("askPinForm");
+    var pinLabel = document.getElementById("askPinLabel");
     var renameInput = document.getElementById("askRenameInput");
     var defaults = {
       rename: renameForm.getAttribute("action"),
       del: deleteForm.getAttribute("action"),
+      pin: pinForm.getAttribute("action"),
+      pinLabel: pinLabel.textContent,
       confirm: deleteForm.dataset.confirm,
       title: renameInput.value
     };
@@ -517,6 +523,8 @@
       var title = item.dataset.chatTitle || "";
       renameForm.setAttribute("action", item.dataset.renameUrl);
       deleteForm.setAttribute("action", item.dataset.deleteUrl);
+      pinForm.setAttribute("action", item.dataset.pinUrl);
+      pinLabel.textContent = item.dataset.pinned === "true" ? "Unpin chat" : "Pin chat";
       deleteForm.dataset.confirm = "Delete \u201c" + title + "\u201d? This can't be undone.";
       renameInput.value = title;
     }
@@ -524,6 +532,8 @@
     sheet.addEventListener("close", function () {
       renameForm.setAttribute("action", defaults.rename);
       deleteForm.setAttribute("action", defaults.del);
+      pinForm.setAttribute("action", defaults.pin);
+      pinLabel.textContent = defaults.pinLabel;
       deleteForm.dataset.confirm = defaults.confirm;
       renameInput.value = defaults.title;
     });
@@ -544,6 +554,8 @@
         pointAt(item);
         if (action.dataset.chatAction === "delete") {
           deleteForm.requestSubmit();
+        } else if (action.dataset.chatAction === "pin") {
+          pinForm.requestSubmit();
         } else {
           sheet.showModal();
           renameInput.select();
@@ -557,7 +569,7 @@
       }
     });
 
-    var OPEN = -128;
+    var OPEN = -192;  // three 64px actions
     var drag = null;
     document.addEventListener("pointerdown", function (event) {
       if (event.pointerType !== "touch") return;
@@ -572,6 +584,7 @@
       if (!drag.moving) {
         if (Math.abs(x) < 8 || Math.abs(x) < Math.abs(event.clientY - drag.y)) return;
         drag.moving = true;
+        drag.item.classList.add("is-dragging");
         drag.row.style.transition = "none";
       }
       var base = drag.item.classList.contains("is-open") ? OPEN : 0;
@@ -582,6 +595,7 @@
       if (!drag) return;
       if (drag.moving) {
         var row = drag.row;
+        drag.item.classList.remove("is-dragging");
         row.style.transition = "";
         row.style.transform = "";
         drag.item.classList.toggle("is-open", drag.dx < OPEN / 2);
