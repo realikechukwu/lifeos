@@ -1157,9 +1157,9 @@ body.is-ask .toasts {
 .ask-header {
   flex-shrink: 0;
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  grid-template-columns: 88px minmax(0, 1fr) 88px;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   padding: max(10px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) 10px max(16px, env(safe-area-inset-left, 0px));
   background: var(--surface);
   background: color-mix(in srgb, var(--surface) 88%, transparent);
@@ -1168,9 +1168,68 @@ body.is-ask .toasts {
   border-bottom: 1px solid var(--sep);
 }
 .ask-header-title { text-align: center; min-width: 0; }
-.ask-header-title h1 { font-size: 17px; line-height: 21px; font-weight: 700; text-wrap: balance; }
+.ask-header-title h1 { font-size: 17px; line-height: 21px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ask-header-title p { font-size: 12px; line-height: 16px; color: var(--text-2); }
+.ask-header-actions { display: flex; justify-content: flex-end; }
 .ask-new-form { display: contents; }
+
+/* Past chat: read-only footer in place of the composer */
+.ask-past-inner { align-items: center; padding: 4px 0 2px; }
+.ask-past-text { font-size: 14px; line-height: 1.4; color: var(--text-2); text-align: center; }
+.ask-past-inner .btn { max-width: 360px; }
+
+/* Chat history: a drawer from the left on Ask, and a plain page without JS */
+dialog.drawer.is-left {
+  margin: 0 auto 0 0;
+  border-left: 0;
+  border-right: 1px solid var(--sep);
+  border-radius: 0 24px 24px 0;
+}
+.ask-history-head { padding-left: 20px; gap: 4px; }
+.ask-history-heading { flex: 1; min-width: 0; font-size: 26px; line-height: 32px; font-weight: 700; }
+.ask-history-search { margin: 0 16px 6px; }
+.ask-history-search input { height: 38px; font-size: 16px; }
+.ask-history-body { gap: 0; padding-left: 8px; padding-right: 8px; }
+.ask-history-list { display: flex; flex-direction: column; gap: 6px; }
+.ask-history-group { display: flex; flex-direction: column; gap: 2px; }
+.ask-history-label {
+  padding: 10px 12px 4px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+.ask-history-rows { display: flex; flex-direction: column; gap: 2px; }
+.ask-history-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 2px 10px;
+  min-height: 52px;
+  padding: 8px 12px;
+  border-radius: var(--r-sm);
+  color: var(--text);
+}
+.ask-history-row:hover { background: var(--fill); }
+.ask-history-row.is-active { background: var(--accent-soft); }
+.ask-history-title { font-size: 16px; line-height: 21px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ask-history-when { font-size: 13px; line-height: 17px; color: var(--text-3); }
+.ask-history-preview {
+  grid-column: 1 / -1;
+  font-size: 14px;
+  line-height: 19px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ask-history-row mark { background: var(--accent-soft); color: var(--accent); border-radius: 3px; padding: 0 1px; }
+.ask-history-note { padding: 6px 12px; font-size: 14px; line-height: 1.4; color: var(--text-2); }
+.ask-history-empty { display: flex; flex-direction: column; gap: 4px; padding: 24px 12px; font-size: 15px; line-height: 1.45; color: var(--text-2); text-wrap: pretty; }
+.ask-history-empty-title { font-size: 17px; font-weight: 600; color: var(--text); }
+.ask-history-page { margin-top: 8px; }
 
 .ask-messages {
   flex: 1;
@@ -1419,11 +1478,13 @@ body.is-ask .toasts {
   @view-transition { navigation: auto; }
   dialog.sheet[open] { animation: sheet-in 0.28s var(--ease); }
   dialog.drawer[open] { animation: drawer-in 0.32s var(--ease); }
+  dialog.drawer.is-left[open] { animation-name: drawer-in-left; }
   dialog.drawer[open] .app-grid > li { animation: tile-in 0.36s var(--ease) both; animation-delay: calc(80ms + var(--i, 0) * 30ms); }
   .toast { animation: toast-in 0.24s var(--ease); }
 }
 @keyframes sheet-in { from { transform: translateY(32px); opacity: 0; } }
 @keyframes drawer-in { from { transform: translateX(100%); } }
+@keyframes drawer-in-left { from { transform: translateX(-100%); } }
 @keyframes tile-in { from { transform: translateY(10px) scale(0.94); opacity: 0; } }
 @keyframes toast-in { from { transform: translateY(12px); opacity: 0; } }
 

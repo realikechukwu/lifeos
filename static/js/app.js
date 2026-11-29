@@ -140,7 +140,8 @@
         if (thisRequest !== liveRequest) return;
         var current = document.querySelector(form.dataset.live);
         if (current) replace(current, html);
-        window.history.replaceState(null, "", url);
+        // A search inside a panel (Ask's chat history) leaves the page's own address alone.
+        if (!form.hasAttribute("data-live-keep-url")) window.history.replaceState(null, "", url);
       })
       .catch(function () { form.removeAttribute("data-live"); form.submit(); });
   }
@@ -430,6 +431,8 @@
           messages.innerHTML = html;
           lastMessageId = 0;
           root.dataset.lastMessageId = "0";
+          var title = document.getElementById("askTitle");
+          if (title) title.textContent = "LifeOS";
         }).catch(function () {
           targetForm.removeAttribute("data-ask-new");
           targetForm.submit();

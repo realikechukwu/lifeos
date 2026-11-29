@@ -14,6 +14,7 @@ from urllib.parse import quote
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.db.models import Q
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
@@ -21,8 +22,8 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
+from assistant.agent import history
 from assistant.agent.documents import DOCX_MIME
-from assistant.agent.loop import REFUSAL_REPLY
 from assistant.agent.proposals import ToolInputError, decide, summary as proposal_summary
 from assistant.agent.web import close_thread, enqueue_web_message, greeting_name, is_thread_stale, open_thread_for
 from core.models import AgentDocumentDelivery, AgentJob, AgentMessage, AgentProposal, AgentThread, GeneratedDocument, WebAccount
@@ -122,72 +123,15 @@ def _greeting_for(account: WebAccount) -> str:
 
 
 def _message_blocks(message: AgentMessage) -> list:
-    if message.content_json:
-        try:
-            loaded = json.loads(message.content_json)
-            if isinstance(loaded, list):
-                return loaded
-        except ValueError:
-            pass
-    return message.content if isinstance(message.content, list) else []
+    return history.message_blocks(message)
 
 
-def _attachment_label(names: list[str], photos: int) -> str:
-    """"letter.pdf", "Photo", or "letter.pdf, form.docx, 2 photos"."""
-    parts = list(names)
-    if photos == 1:
-        parts.append("Photo")
-    elif photos > 1:
-        parts.append(f"{photos} photos")
-    return ", ".join(parts)
-
-
-def _extract_user_display(blocks: list) -> tuple[str, str]:
-    """Return (visible text, attachment label) for a stored user message, or ('', '') for tool results."""
-    if not blocks or all(isinstance(b, dict) and b.get("type") == "tool_result" for b in blocks):
-        return "", ""
-    first_text = ""
-    names: list[str] = []
-    photos = 0
-    pdf_without_name = 0
-    for block in blocks:
-        if not isinstance(block, dict):
-            continue
-        btype = block.get("type")
-        if btype == "text":
-            raw = str(block.get("text") or "").strip()
-            if raw.startswith("Untrusted uploaded document: "):
-                names.append(raw.removeprefix("Untrusted uploaded document: ").strip())
-            elif raw == "Untrusted photo sent by the speaker:":
-                continue
-            elif raw.startswith("Untrusted ") and "extracted text:" in raw:
-                continue
-            elif not first_text:
-                first_text = raw
-        elif btype == "image":
-            photos += 1
-        elif btype == "document" and not names:
-            pdf_without_name += 1
-    if not names and pdf_without_name:
-        names = ["PDF document"]
-    return first_text, _attachment_label(names, photos)
+_attachment_label = history.attachment_label
+_extract_user_display = history.user_display
 
 
 def _extract_assistant_display(message: AgentMessage, blocks: list) -> str:
-    """Extract the user-visible assistant reply text from a stored message."""
-    if message.stop_reason == "tool_use":
-        return ""
-    parts = [
-        str(b.get("text") or "").strip()
-        for b in blocks
-        if isinstance(b, dict) and b.get("type") == "text" and str(b.get("text") or "").strip()
-    ]
-    text = "\n\n".join(parts)
-    if message.stop_reason == "refusal" and not text:
-        return REFUSAL_REPLY
-    if message.stop_reason == "max_tokens":
-        text = (text + "\n\n(I ran out of room there; ask me to continue.)").strip()
-    return text
+    return history.assistant_display(blocks, message.stop_reason)
 
 
 def _extract_tool_result_ids(blocks: list) -> tuple[list[int], list[int]]:
@@ -264,8 +208,13 @@ def _proposal_status_text(proposal: AgentProposal) -> str:
     return ""
 
 
-def present_proposal(proposal: AgentProposal) -> dict:
-    """Build display context for one AgentProposal card using proposals.summary."""
+def present_proposal(proposal: AgentProposal, *, past: bool = False) -> dict:
+    """Build display context for one AgentProposal card using proposals.summary.
+
+    In a past (closed) chat a card still waiting can no longer be confirmed,
+    so it shows as expired.
+    """
+    expired = past and proposal.status == AgentProposal.Status.PENDING
     full_summary = proposal_summary(proposal)
     lines = [line for line in full_summary.splitlines() if line.strip()]
     title = lines[1] if len(lines) > 1 else (proposal.payload.get("title") or proposal.get_kind_display())
@@ -283,8 +232,8 @@ def present_proposal(proposal: AgentProposal) -> dict:
     return {
         "id": proposal.pk,
         "proposal": proposal,
-        "status": proposal.status,
-        "is_pending": proposal.status == AgentProposal.Status.PENDING,
+        "status": AgentProposal.Status.EXPIRED if expired else proposal.status,
+        "is_pending": proposal.status == AgentProposal.Status.PENDING and not expired,
         "is_confirmed": proposal.status == AgentProposal.Status.CONFIRMED,
         "is_failed": proposal.status == AgentProposal.Status.FAILED,
         "label": PROPOSAL_LABELS.get(proposal.kind, proposal.get_kind_display()),
@@ -294,14 +243,14 @@ def present_proposal(proposal: AgentProposal) -> dict:
         "icon": icon_name,
         "icon_tint": icon_tint,
         "confirm_label": confirm_label,
-        "status_text": _proposal_status_text(proposal),
+        "status_text": "Expired" if expired else _proposal_status_text(proposal),
         "change_prompt": f"Change {title}: ",
         "confirm_url": reverse("web:ask_proposal_confirm", args=[proposal.pk]),
         "cancel_url": reverse("web:ask_proposal_cancel", args=[proposal.pk]),
     }
 
 
-def _build_timeline(thread: AgentThread | None) -> tuple[list[dict], int]:
+def _build_timeline(thread: AgentThread | None, *, past: bool = False) -> tuple[list[dict], int]:
     """Turn a thread's append-only AgentMessages into display items for initial Ask render."""
     if thread is None:
         return [], 0
@@ -348,7 +297,7 @@ def _build_timeline(thread: AgentThread | None) -> tuple[list[dict], int]:
             cards = []
             for pid in turn_proposal_ids:
                 if pid in proposals_by_id and pid not in placed_proposals:
-                    cards.append(present_proposal(proposals_by_id[pid]))
+                    cards.append(present_proposal(proposals_by_id[pid], past=past))
                     placed_proposals.add(pid)
             docs = []
             for did in turn_document_ids:
@@ -371,7 +320,7 @@ def _build_timeline(thread: AgentThread | None) -> tuple[list[dict], int]:
     # Attach any remaining proposals or deliveries on this thread (for instance
     # when created directly or when a job finished without tool_result JSON).
     leftover_cards = [
-        present_proposal(p) for pid, p in proposals_by_id.items() if pid not in placed_proposals
+        present_proposal(p, past=past) for pid, p in proposals_by_id.items() if pid not in placed_proposals
     ]
     leftover_docs = [doc for did, doc in docs_by_id.items() if did not in placed_docs]
     if leftover_cards or leftover_docs:
@@ -588,6 +537,136 @@ def _latest_failed_job(user, thread: AgentThread | None) -> AgentJob | None:
     return latest
 
 
+HISTORY_LIMIT = 200
+HISTORY_SEARCH_LIMIT = 50
+SNIPPET_BEFORE = 30
+SNIPPET_AFTER = 80
+
+
+def _web_chats(user):
+    """A person's own web chats that have something to show."""
+    return AgentThread.objects.filter(channel=AgentThread.Channel.WEB, web_user=user).exclude(title="")
+
+
+def _days_ago(moment, today) -> int:
+    return (today - timezone.localtime(moment).date()).days
+
+
+def _history_when(moment, today) -> str:
+    local = timezone.localtime(moment)
+    days = _days_ago(moment, today)
+    if days <= 0:
+        return local.strftime("%H:%M")
+    if days < 7:
+        return local.strftime("%a")
+    if local.year == today.year:
+        return local.strftime("%-d %b")
+    return local.strftime("%-d %b %Y")
+
+
+def _history_group(moment, today) -> str:
+    days = _days_ago(moment, today)
+    if days <= 0:
+        return "Today"
+    if days == 1:
+        return "Yesterday"
+    if days < 7:
+        return "Previous 7 days"
+    if days < 30:
+        return "Previous 30 days"
+    local = timezone.localtime(moment)
+    return local.strftime("%B") if local.year == today.year else local.strftime("%B %Y")
+
+
+def _split_match(text: str, query: str) -> tuple[str, str, str] | None:
+    at = text.lower().find(query.lower())
+    if at < 0:
+        return None
+    return text[:at], text[at:at + len(query)], text[at + len(query):]
+
+
+def _search_snippet(text: str, query: str) -> tuple[str, str, str] | None:
+    """The words around the first match, within its own message, as (before, match, after)."""
+    parts = _split_match(text, query)
+    if parts is None:
+        return None
+    # search_text puts each message on its own line(s); stay inside the matching one.
+    before_raw = parts[0].rsplit("\n", 1)[-1]
+    after_raw = parts[2].split("\n", 1)[0]
+    before, after = " ".join(before_raw.split()), " ".join(after_raw.split())
+    if len(before) > SNIPPET_BEFORE:
+        before = "…" + before[-SNIPPET_BEFORE:].split(" ", 1)[-1]
+    if len(after) > SNIPPET_AFTER:
+        after = after[:SNIPPET_AFTER].rsplit(" ", 1)[0] + "…"
+    before = before + " " if before and before_raw[-1:].isspace() else before
+    after = " " + after if after and after_raw[:1].isspace() else after
+    return before, parts[1], after
+
+
+def _history_row(thread: AgentThread, today, *, active_id: int | None) -> dict:
+    return {
+        "id": thread.id,
+        "url": reverse("web:ask_chat", args=[thread.id]),
+        "title": thread.title,
+        "title_parts": None,
+        "preview": thread.preview,
+        "snippet": None,
+        "when": _history_when(thread.last_activity_at, today),
+        "is_active": thread.id == active_id,
+    }
+
+
+def _history_context(user, *, active_id: int | None = None, query: str = "") -> dict:
+    """The history list: date groups of recent chats, or search results."""
+    today = timezone.localdate()
+    query = " ".join(str(query or "").split())[:100]
+    fields = ("id", "title", "preview", "last_activity_at")
+    if query:
+        chats = list(
+            _web_chats(user)
+            .filter(Q(title__icontains=query) | Q(search_text__icontains=query))
+            .only(*fields, "search_text")
+            .order_by("-last_activity_at")[:HISTORY_SEARCH_LIMIT]
+        )
+        results = []
+        for chat in chats:
+            row = _history_row(chat, today, active_id=active_id)
+            row["title_parts"] = _split_match(chat.title, query)
+            row["snippet"] = _search_snippet(chat.search_text, query)
+            results.append(row)
+        return {
+            "history_query": query,
+            "history_results": results,
+            "history_capped": len(results) == HISTORY_SEARCH_LIMIT,
+            "history_groups": [],
+        }
+
+    chats = list(_web_chats(user).only(*fields).order_by("-last_activity_at")[:HISTORY_LIMIT + 1])
+    groups: list[dict] = []
+    for chat in chats[:HISTORY_LIMIT]:
+        label = _history_group(chat.last_activity_at, today)
+        if not groups or groups[-1]["label"] != label:
+            groups.append({"label": label, "rows": []})
+        groups[-1]["rows"].append(_history_row(chat, today, active_id=active_id))
+    return {
+        "history_query": "",
+        "history_results": [],
+        "history_groups": groups,
+        "history_more": len(chats) > HISTORY_LIMIT,
+    }
+
+
+def _past_chat_label(thread: AgentThread) -> str:
+    today = timezone.localdate()
+    days = _days_ago(thread.last_activity_at, today)
+    if days <= 0:
+        return "today"
+    if days == 1:
+        return "yesterday"
+    local = timezone.localtime(thread.last_activity_at)
+    return local.strftime("%-d %b") if local.year == today.year else local.strftime("%-d %b %Y")
+
+
 @login_required
 @require_GET
 def ask_page(request):
@@ -612,6 +691,7 @@ def ask_page(request):
     return render(request, "web/ask.html", {
         "account": account,
         "thread": thread,
+        "is_past": False,
         "items": items,
         "last_message_id": last_message_id,
         "polling": active_job is not None,
@@ -619,7 +699,53 @@ def ask_page(request):
         "greeting": _greeting_for(account),
         "suggestion_chips": SUGGESTION_CHIPS,
         "starter_prompts": STARTER_PROMPTS,
+        **_history_context(request.user, active_id=thread.pk if thread else None),
     })
+
+
+@login_required
+@require_GET
+def ask_chat(request, pk):
+    """A past chat, read-only. The current chat lives at the Ask page itself."""
+    _require_web_chat_enabled()
+    account = _web_account_for(request.user)
+    if account is None:
+        return render(request, "web/ask_not_setup.html")
+
+    thread = get_object_or_404(AgentThread, pk=pk, channel=AgentThread.Channel.WEB, web_user=request.user)
+    current = open_thread_for(request.user)
+    active_job = _active_web_job(request.user)
+    if (current and current.pk == thread.pk) or (active_job and active_job.thread_id == thread.pk):
+        return redirect("web:ask")
+
+    items, last_message_id = _build_timeline(thread, past=True)
+    return render(request, "web/ask.html", {
+        "account": account,
+        "thread": thread,
+        "is_past": True,
+        "past_label": _past_chat_label(thread),
+        "has_current_chat": current is not None or active_job is not None,
+        "items": items,
+        "last_message_id": last_message_id,
+        "polling": False,
+        "failed_job": None,
+        **_history_context(request.user, active_id=thread.pk),
+    })
+
+
+@login_required
+@require_GET
+def ask_history(request):
+    """History search results for the panel, or a plain page without JavaScript."""
+    _require_web_chat_enabled()
+    account = _web_account_for(request.user)
+    if account is None:
+        return render(request, "web/ask_not_setup.html")
+
+    context = _history_context(request.user, query=request.GET.get("q", ""))
+    if _wants_fragment(request):
+        return render(request, "web/_ask_history_list.html", context)
+    return render(request, "web/ask_history.html", context)
 
 
 @login_required
