@@ -47,6 +47,8 @@
   --teal-soft: #e6f4f2;
   --danger: #b91c1c;
   --danger-soft: #fdecec;
+  --danger-fill: #d92d20;
+  --neutral-fill: #7c7c84;
 
   --shadow: 0 1px 2px rgb(17 17 20 / 0.04);
   --shadow-lg: 0 16px 48px rgb(17 17 20 / 0.2);
@@ -1172,11 +1174,36 @@ body.is-ask .toasts {
 .ask-header-title p { font-size: 12px; line-height: 16px; color: var(--text-2); }
 .ask-header-actions { display: flex; justify-content: flex-end; }
 .ask-new-form { display: contents; }
+.ask-title-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.ask-title-btn #askTitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ask-title-btn .icon { flex-shrink: 0; color: var(--text-2); }
 
-/* Past chat: read-only footer in place of the composer */
-.ask-past-inner { align-items: center; padding: 4px 0 2px; }
-.ask-past-text { font-size: 14px; line-height: 1.4; color: var(--text-2); text-align: center; }
-.ask-past-inner .btn { max-width: 360px; }
+/* A date line in a chat that spans more than one day */
+.ask-day { display: flex; justify-content: center; }
+.ask-day span {
+  padding: 3px 10px;
+  border-radius: var(--r-pill);
+  background: var(--fill);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+}
+
+.ask-delete-form { display: flex; flex-direction: column; gap: 8px; }
+.ask-delete-help { font-size: 13px; line-height: 1.4; color: var(--text-2); text-wrap: pretty; padding: 0 4px; }
 
 /* Chat history: a drawer from the left on Ask, and a plain page without JS */
 dialog.drawer.is-left {
@@ -1202,7 +1229,10 @@ dialog.drawer.is-left {
   color: var(--text-2);
 }
 .ask-history-rows { display: flex; flex-direction: column; gap: 2px; }
+.ask-history-item { position: relative; border-radius: var(--r-sm); overflow: hidden; }
 .ask-history-row {
+  position: relative;
+  z-index: 1;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: baseline;
@@ -1210,10 +1240,38 @@ dialog.drawer.is-left {
   min-height: 52px;
   padding: 8px 12px;
   border-radius: var(--r-sm);
+  background: var(--bg);
   color: var(--text);
+  touch-action: pan-y;
+  transition: transform 0.22s var(--ease);
 }
 .ask-history-row:hover { background: var(--fill); }
-.ask-history-row.is-active { background: var(--accent-soft); }
+.ask-history-row.is-active { background: color-mix(in srgb, var(--accent) 12%, var(--bg)); }
+.ask-history-item.is-open .ask-history-row { transform: translateX(-128px); border-radius: var(--r-sm) 0 0 var(--r-sm); }
+/* Behind the row on touch screens; revealed by a swipe. */
+.ask-history-actions { position: absolute; inset: 0 0 0 auto; display: flex; }
+.ask-history-act {
+  width: 64px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  border: 0;
+  color: #fff;
+  font: 600 12px/1 var(--font);
+  cursor: pointer;
+}
+.ask-history-act.is-rename { background: var(--neutral-fill); }
+.ask-history-act.is-delete { background: var(--danger-fill); }
+/* With a mouse: small buttons over the row's end on hover or keyboard focus. */
+@media (hover: hover) and (pointer: fine) {
+  .ask-history-actions { inset: 8px 8px 8px auto; z-index: 2; gap: 4px; opacity: 0; pointer-events: none; }
+  .ask-history-item:hover .ask-history-actions,
+  .ask-history-item:focus-within .ask-history-actions { opacity: 1; pointer-events: auto; }
+  .ask-history-act { width: 36px; border-radius: 8px; }
+  .ask-history-act span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 .ask-history-title { font-size: 16px; line-height: 21px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ask-history-when { font-size: 13px; line-height: 17px; color: var(--text-3); }
 .ask-history-preview {

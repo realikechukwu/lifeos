@@ -1,7 +1,15 @@
-<li>
+{% load ui %}
+<li class="ask-history-item"
+    data-chat-title="{{ row.title }}"
+    data-rename-url="{% url 'web:ask_rename' row.id %}"
+    data-delete-url="{% url 'web:ask_delete' row.id %}">
   <a class="ask-history-row{% if row.is_active %} is-active{% endif %}" href="{{ row.url }}"{% if row.is_active %} aria-current="page"{% endif %}>
     <span class="ask-history-title">{% if row.title_parts %}{{ row.title_parts.0 }}<mark>{{ row.title_parts.1 }}</mark>{{ row.title_parts.2 }}{% else %}{{ row.title }}{% endif %}</span>
     <span class="ask-history-when tabular">{{ row.when }}</span>
     {% if row.snippet or row.preview %}<span class="ask-history-preview">{% if row.snippet %}{{ row.snippet.0 }}<mark>{{ row.snippet.1 }}</mark>{{ row.snippet.2 }}{% else %}{{ row.preview }}{% endif %}</span>{% endif %}
   </a>
+  <div class="ask-history-actions">
+    <button type="button" class="ask-history-act is-rename" data-chat-action="rename" aria-label="Rename {{ row.title }}">{% icon "pencil" 18 %}<span>Rename</span></button>
+    <button type="button" class="ask-history-act is-delete" data-chat-action="delete" aria-label="Delete {{ row.title }}">{% icon "trash" 18 %}<span>Delete</span></button>
+  </div>
 </li>

@@ -11,7 +11,7 @@ import json
 import logging
 import re
 
-from core.models import AgentThread
+from core.models import AgentMessage, AgentThread
 
 from .loop import REFUSAL_REPLY
 
@@ -23,6 +23,8 @@ TITLE_CHARS = 60
 PREVIEW_CHARS = 160
 SEARCH_TEXT_CHARS = 200_000
 SHARED_TEXT_PREFIX = "Text shared from another app:"
+MAX_CHAIN = 50
+EARLIER_CHAT_CHARS = 12_000
 
 
 def message_blocks(message) -> list:
@@ -150,14 +152,67 @@ def summarise(messages) -> dict:
     }
 
 
+def thread_chain(thread: AgentThread) -> list[AgentThread]:
+    """The threads of the chat `thread` ends, oldest first.
+
+    A chat carried on after a prompt-version change is several threads linked
+    by `continues`; most chats are a single thread.
+    """
+    chain = [thread]
+    seen = {thread.pk}
+    current = thread
+    while current.continues_id and current.continues_id not in seen and len(chain) < MAX_CHAIN:
+        current = AgentThread.objects.get(pk=current.continues_id)
+        chain.append(current)
+        seen.add(current.pk)
+    chain.reverse()
+    return chain
+
+
+def chain_head(thread: AgentThread) -> AgentThread:
+    """The newest thread of the chat `thread` belongs to."""
+    current = thread
+    seen = {thread.pk}
+    for _ in range(MAX_CHAIN):
+        following = AgentThread.objects.filter(continues_id=current.pk).first()
+        if following is None or following.pk in seen:
+            break
+        current = following
+        seen.add(current.pk)
+    return current
+
+
+def _chain_messages(threads: list[AgentThread]):
+    return (
+        AgentMessage.objects.filter(thread_id__in=[t.pk for t in threads])
+        .order_by("id")
+        .only("role", "content_json", "stop_reason")
+    )
+
+
+def earlier_chat_text(threads: list[AgentThread], *, speaker: str, limit: int = EARLIER_CHAT_CHARS) -> str:
+    """What was said in these threads, as "Name: ..." lines, keeping the most recent part."""
+    lines = []
+    for message in _chain_messages(threads):
+        if message.role == USER:
+            text, attachment = user_display(message_blocks(message))
+            if text or attachment:
+                lines.append(f"{speaker}: {text}{f' [{attachment}]' if attachment else ''}".rstrip())
+        elif message.role == ASSISTANT:
+            reply = assistant_display(message_blocks(message), message.stop_reason)
+            if reply:
+                lines.append(f"LifeOS: {reply}")
+    text = "\n".join(lines)
+    return "…" + text[-limit:] if len(text) > limit else text
+
+
 def refresh_thread_index(thread: AgentThread) -> None:
-    """Recompute a web chat's history columns from its messages.
+    """Recompute a web chat's history columns from the whole chat's messages.
 
     Idempotent, so it is safe after a retry. A title written by Claude or
     typed by the person is never replaced.
     """
-    messages = thread.messages.order_by("id").only("role", "content_json", "stop_reason")
-    summary = summarise(messages)
+    summary = summarise(_chain_messages(thread_chain(thread)))
     fields = {"preview": summary["preview"], "search_text": summary["search_text"]}
     if thread.title_source == AgentThread.TitleSource.AUTO:
         fields["title"] = summary["title"]

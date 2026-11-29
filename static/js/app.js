@@ -251,6 +251,17 @@
     var polling = false;
     var sending = false;
 
+    // A past chat becomes the open chat once you send from it (or you start a new one).
+    function leavePastChat() {
+      var chatId = document.getElementById("askChatId");
+      if (!chatId) return;
+      chatId.remove();
+      var sub = document.getElementById("askSub");
+      if (sub) sub.textContent = "Private to you";
+      input.placeholder = "Ask LifeOS…";
+      if (root.dataset.askUrl) window.history.replaceState(null, "", root.dataset.askUrl);
+    }
+
     function appendHtml(html) {
       var template = document.createElement("template");
       template.innerHTML = html.trim();
@@ -378,6 +389,7 @@
         if (empty) empty.remove();
         messages.querySelectorAll("[data-ask-typing], [data-ask-error]").forEach(function (el) { el.remove(); });
         appendHtml(html);
+        leavePastChat();
         input.value = "";
         autoSize();
         clearAttachment();
@@ -431,8 +443,13 @@
           messages.innerHTML = html;
           lastMessageId = 0;
           root.dataset.lastMessageId = "0";
+          leavePastChat();
           var title = document.getElementById("askTitle");
-          if (title) title.textContent = "LifeOS";
+          if (title) {
+            title.textContent = "LifeOS";
+            var titleBtn = title.closest(".ask-title-btn");
+            if (titleBtn) titleBtn.replaceWith(title);
+          }
         }).catch(function () {
           targetForm.removeAttribute("data-ask-new");
           targetForm.submit();
@@ -480,6 +497,106 @@
   }
 
   initAskChat();
+
+  // Chat history: swipe a chat to show Rename and Delete -------------------------
+
+  function initChatActions() {
+    var sheet = document.getElementById("askChatSheet");
+    if (!sheet) return;
+    var renameForm = document.getElementById("askRenameForm");
+    var deleteForm = document.getElementById("askDeleteForm");
+    var renameInput = document.getElementById("askRenameInput");
+    var defaults = {
+      rename: renameForm.getAttribute("action"),
+      del: deleteForm.getAttribute("action"),
+      confirm: deleteForm.dataset.confirm,
+      title: renameInput.value
+    };
+
+    function pointAt(item) {
+      var title = item.dataset.chatTitle || "";
+      renameForm.setAttribute("action", item.dataset.renameUrl);
+      deleteForm.setAttribute("action", item.dataset.deleteUrl);
+      deleteForm.dataset.confirm = "Delete \u201c" + title + "\u201d? This can't be undone.";
+      renameInput.value = title;
+    }
+    // Back to the chat on screen, for the header title's own use of the sheet.
+    sheet.addEventListener("close", function () {
+      renameForm.setAttribute("action", defaults.rename);
+      deleteForm.setAttribute("action", defaults.del);
+      deleteForm.dataset.confirm = defaults.confirm;
+      renameInput.value = defaults.title;
+    });
+
+    function closeOpen(except) {
+      document.querySelectorAll(".ask-history-item.is-open").forEach(function (el) {
+        if (el !== except) el.classList.remove("is-open");
+      });
+    }
+
+    document.addEventListener("click", function (event) {
+      var action = event.target.closest("[data-chat-action]");
+      if (action) {
+        var item = action.closest(".ask-history-item");
+        if (!item) return;
+        event.preventDefault();
+        item.classList.remove("is-open");
+        pointAt(item);
+        if (action.dataset.chatAction === "delete") {
+          deleteForm.requestSubmit();
+        } else {
+          sheet.showModal();
+          renameInput.select();
+        }
+        return;
+      }
+      var openRow = event.target.closest(".ask-history-item.is-open > .ask-history-row");
+      if (openRow) {
+        event.preventDefault();
+        openRow.parentElement.classList.remove("is-open");
+      }
+    });
+
+    var OPEN = -128;
+    var drag = null;
+    document.addEventListener("pointerdown", function (event) {
+      if (event.pointerType !== "touch") return;
+      var item = event.target.closest(".ask-history-item");
+      closeOpen(item);
+      if (!item || event.target.closest("[data-chat-action]")) return;
+      drag = {item: item, row: item.querySelector(".ask-history-row"), x: event.clientX, y: event.clientY, dx: 0, moving: false};
+    });
+    document.addEventListener("pointermove", function (event) {
+      if (!drag) return;
+      var x = event.clientX - drag.x;
+      if (!drag.moving) {
+        if (Math.abs(x) < 8 || Math.abs(x) < Math.abs(event.clientY - drag.y)) return;
+        drag.moving = true;
+        drag.row.style.transition = "none";
+      }
+      var base = drag.item.classList.contains("is-open") ? OPEN : 0;
+      drag.dx = Math.max(OPEN - 24, Math.min(0, base + x));
+      drag.row.style.transform = "translateX(" + drag.dx + "px)";
+    });
+    function endDrag() {
+      if (!drag) return;
+      if (drag.moving) {
+        var row = drag.row;
+        row.style.transition = "";
+        row.style.transform = "";
+        drag.item.classList.toggle("is-open", drag.dx < OPEN / 2);
+        // The click that ends a swipe must not open the chat.
+        var swallow = function (e) { e.preventDefault(); e.stopPropagation(); };
+        row.addEventListener("click", swallow, {capture: true, once: true});
+        window.setTimeout(function () { row.removeEventListener("click", swallow, {capture: true}); }, 400);
+      }
+      drag = null;
+    }
+    document.addEventListener("pointerup", endDrag);
+    document.addEventListener("pointercancel", endDrag);
+  }
+
+  initChatActions();
 
   window.FamilyApp = {toast: showToast};
 }());

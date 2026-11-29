@@ -6,7 +6,7 @@ WebAccount. Write actions require POST and delegate directly to the shared
 agent channel and proposal services.
 """
 
-from datetime import date
+from datetime import date, timedelta
 import json
 import re
 from urllib.parse import quote
@@ -14,6 +14,7 @@ from urllib.parse import quote
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.db import transaction
 from django.db.models import Q
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -25,8 +26,26 @@ from django.views.decorators.http import require_GET, require_POST
 from assistant.agent import history
 from assistant.agent.documents import DOCX_MIME
 from assistant.agent.proposals import ToolInputError, decide, summary as proposal_summary
-from assistant.agent.web import close_thread, enqueue_web_message, greeting_name, is_thread_stale, open_thread_for
-from core.models import AgentDocumentDelivery, AgentJob, AgentMessage, AgentProposal, AgentThread, GeneratedDocument, WebAccount
+from assistant.agent.history import chain_head, thread_chain
+from assistant.agent.web import (
+    close_thread,
+    enqueue_web_message,
+    greeting_name,
+    is_thread_stale,
+    open_thread_for,
+    resume_thread,
+)
+from core.models import (
+    AgentDocumentDelivery,
+    AgentJob,
+    AgentMessage,
+    AgentProposal,
+    AgentThread,
+    AuditLog,
+    GeneratedDocument,
+    WebAccount,
+)
+from web.views import _safe_next
 
 SUGGESTION_CHIPS = [
     "What's on this week?",
@@ -289,6 +308,7 @@ def _build_timeline(thread: AgentThread | None, *, past: bool = False) -> tuple[
                     "id": message.id,
                     "text": user_text,
                     "attachment": attachment,
+                    "at": message.created_at,
                 })
         elif message.role == AgentMessage.Role.ASSISTANT:
             reply_text = _extract_assistant_display(message, blocks)
@@ -341,6 +361,45 @@ def _build_timeline(thread: AgentThread | None, *, past: bool = False) -> tuple[
             })
 
     return items, last_message_id
+
+
+def _day_label(day: date, today: date) -> str:
+    if day == today:
+        return "Today"
+    if day == today - timedelta(days=1):
+        return "Yesterday"
+    return day.strftime("%A %-d %B") if day.year == today.year else day.strftime("%-d %B %Y")
+
+
+def _with_day_dividers(items: list[dict]) -> list[dict]:
+    """Date lines between messages, for a chat that spans more than one day."""
+    days = {timezone.localtime(i["at"]).date() for i in items if i["kind"] == "user" and i.get("at")}
+    if len(days) < 2:
+        return items
+    today = timezone.localdate()
+    out: list[dict] = []
+    previous = None
+    for item in items:
+        if item["kind"] == "user" and item.get("at"):
+            day = timezone.localtime(item["at"]).date()
+            if day != previous:
+                out.append({"kind": "day", "label": _day_label(day, today)})
+                previous = day
+        out.append(item)
+    return out
+
+
+def _chat_timeline(head: AgentThread | None, *, past: bool) -> tuple[list[dict], int]:
+    """Display items for a whole chat, including threads it carries on from."""
+    if head is None:
+        return [], 0
+    items: list[dict] = []
+    last_message_id = 0
+    for thread in thread_chain(head):
+        part, part_last = _build_timeline(thread, past=past or thread.pk != head.pk)
+        items.extend(part)
+        last_message_id = max(last_message_id, part_last)
+    return _with_day_dividers(items), last_message_id
 
 
 def _build_updates(thread: AgentThread | None, *, after_id: int, job_active: bool = False) -> tuple[list[dict], int]:
@@ -544,8 +603,15 @@ SNIPPET_AFTER = 80
 
 
 def _web_chats(user):
-    """A person's own web chats that have something to show."""
-    return AgentThread.objects.filter(channel=AgentThread.Channel.WEB, web_user=user).exclude(title="")
+    """A person's own web chats that have something to show, one row per chat."""
+    return (
+        AgentThread.objects.filter(channel=AgentThread.Channel.WEB, web_user=user, continued_by__isnull=True)
+        .exclude(title="")
+    )
+
+
+def _own_web_chat(user, pk) -> AgentThread:
+    return get_object_or_404(AgentThread, pk=pk, channel=AgentThread.Channel.WEB, web_user=user)
 
 
 def _days_ago(moment, today) -> int:
@@ -681,7 +747,7 @@ def ask_page(request):
     else:
         thread = open_thread_for(request.user)
 
-    items, last_message_id = _build_timeline(thread)
+    items, last_message_id = _chat_timeline(thread, past=False)
     if active_job and active_job.thread_id is None:
         pending = _pending_bubble(request.user)
         if pending["text"] or pending["attachment"]:
@@ -706,30 +772,31 @@ def ask_page(request):
 @login_required
 @require_GET
 def ask_chat(request, pk):
-    """A past chat, read-only. The current chat lives at the Ask page itself."""
+    """A past chat. Sending from it carries the chat on; the open chat lives at the Ask page itself."""
     _require_web_chat_enabled()
     account = _web_account_for(request.user)
     if account is None:
         return render(request, "web/ask_not_setup.html")
 
-    thread = get_object_or_404(AgentThread, pk=pk, channel=AgentThread.Channel.WEB, web_user=request.user)
+    head = chain_head(_own_web_chat(request.user, pk))
     current = open_thread_for(request.user)
     active_job = _active_web_job(request.user)
-    if (current and current.pk == thread.pk) or (active_job and active_job.thread_id == thread.pk):
+    if (current and current.pk == head.pk) or (active_job and active_job.thread_id == head.pk):
         return redirect("web:ask")
+    if head.pk != pk:
+        return redirect("web:ask_chat", pk=head.pk)
 
-    items, last_message_id = _build_timeline(thread, past=True)
+    items, last_message_id = _chat_timeline(head, past=True)
     return render(request, "web/ask.html", {
         "account": account,
-        "thread": thread,
+        "thread": head,
         "is_past": True,
-        "past_label": _past_chat_label(thread),
-        "has_current_chat": current is not None or active_job is not None,
+        "past_label": _past_chat_label(head),
         "items": items,
         "last_message_id": last_message_id,
         "polling": False,
         "failed_job": None,
-        **_history_context(request.user, active_id=thread.pk),
+        **_history_context(request.user, active_id=head.pk),
     })
 
 
@@ -758,21 +825,108 @@ def ask_send(request):
 
     text = request.POST.get("message", "")
     uploaded_file = request.FILES.get("attachment")
+    target = None
+    raw_chat = request.POST.get("chat", "")
+    if raw_chat:
+        if not raw_chat.isdigit():
+            raise Http404
+        target = chain_head(_own_web_chat(request.user, int(raw_chat)))
+        current = open_thread_for(request.user)
+        if current is not None and current.pk == target.pk:
+            target = None
+        elif _active_web_job(request.user) is not None:
+            return _send_error(request, BUSY_ELSEWHERE, status=409, back=reverse("web:ask_chat", args=[target.pk]))
+
+    day_label = ""
     try:
-        job = enqueue_web_message(user=request.user, account=account, text=text, uploaded_file=uploaded_file)
+        with transaction.atomic():
+            if target is not None:
+                if timezone.localtime(target.last_activity_at).date() != timezone.localdate():
+                    day_label = "Today"
+                resume_thread(request.user, target)
+            job = enqueue_web_message(user=request.user, account=account, text=text, uploaded_file=uploaded_file)
     except ToolInputError as exc:
-        if _wants_fragment(request):
-            response = HttpResponse(str(exc), status=400, content_type="text/plain; charset=utf-8")
-            return _with_toast(response, str(exc), "error")
-        messages.error(request, str(exc))
-        return redirect("web:ask")
+        back = reverse("web:ask_chat", args=[target.pk]) if target is not None else reverse("web:ask")
+        return _send_error(request, str(exc), status=400, back=back)
 
     if _wants_fragment(request):
         return render(request, "web/_ask_sent_fragment.html", {
             "user_text": job.text,
             "attachment": job.reply_metadata.get("attachment_name", ""),
+            "day_label": day_label,
         })
     return redirect("web:ask")
+
+
+BUSY_ELSEWHERE = "LifeOS is still replying in your current chat. Try again when it has finished."
+BUSY_DELETE = "Wait for LifeOS to finish replying, then delete the chat."
+
+
+def _send_error(request, text: str, *, status: int, back: str):
+    if _wants_fragment(request):
+        response = HttpResponse(text, status=status, content_type="text/plain; charset=utf-8")
+        return _with_toast(response, text, "error")
+    messages.error(request, text)
+    return redirect(back)
+
+
+@login_required
+@require_POST
+def ask_rename(request, pk):
+    _require_web_chat_enabled()
+    if _web_account_for(request.user) is None:
+        return HttpResponse("Ask isn't set up for your account yet.", status=403)
+
+    head = chain_head(_own_web_chat(request.user, pk))
+    next_url = _safe_next(request, reverse("web:ask_chat", args=[head.pk]))
+    title = " ".join(request.POST.get("title", "").split())[:120]
+    if not title:
+        messages.error(request, "Give the chat a name.")
+        return redirect(next_url)
+    AgentThread.objects.filter(pk=head.pk).update(title=title, title_source=AgentThread.TitleSource.USER)
+    messages.success(request, "Chat renamed.")
+    return redirect(next_url)
+
+
+@login_required
+@require_POST
+def ask_delete(request, pk):
+    """Permanently delete a chat: its messages, photos, uploaded-file text,
+    suggestions and Word documents. Things it added to LifeOS stay."""
+    _require_web_chat_enabled()
+    account = _web_account_for(request.user)
+    if account is None:
+        return HttpResponse("Ask isn't set up for your account yet.", status=403)
+
+    chain = thread_chain(chain_head(_own_web_chat(request.user, pk)))
+    ids = [thread.pk for thread in chain]
+    next_url = _safe_next(request, reverse("web:ask"))
+    if any(next_url.startswith(reverse("web:ask_chat", args=[i])) for i in ids):
+        next_url = reverse("web:ask")
+    if _active_web_job(request.user) is not None:
+        messages.error(request, BUSY_DELETE)
+        return redirect(next_url)
+
+    with transaction.atomic():
+        # Jobs only lose their link when a thread goes, and they keep the
+        # reply text and uploaded files' extracted text, so remove them first.
+        # Photos live inside the messages, which go with the threads.
+        _, deleted = AgentJob.objects.filter(thread_id__in=ids).delete()
+        message_count = AgentMessage.objects.filter(thread_id__in=ids).count()
+        AgentThread.objects.filter(pk__in=ids).delete()
+        AuditLog.objects.create(
+            action="agent_web_chat_deleted",
+            object_type="AgentThread",
+            object_id=str(ids[-1]),
+            details={
+                "role": account.role,
+                "threads": len(ids),
+                "messages": message_count,
+                "jobs": deleted.get("core.AgentJob", 0),
+            },
+        )
+    messages.success(request, "Chat deleted.")
+    return redirect(next_url)
 
 
 @login_required

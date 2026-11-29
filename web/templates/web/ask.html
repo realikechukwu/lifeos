@@ -5,24 +5,25 @@
 
 {% block app_shell %}
 <div class="ask-shell"
-     {% if not is_past %}data-ask-chat
+     data-ask-chat
      data-updates-url="{% url 'web:ask_updates' %}"
+     data-ask-url="{% url 'web:ask' %}"
      data-last-message-id="{{ last_message_id }}"
-     data-polling="{% if polling %}true{% else %}false{% endif %}"{% endif %}>
+     data-polling="{% if polling %}true{% else %}false{% endif %}">
 
   <header class="ask-header">
     <a class="icon-btn" href="{% url 'web:upcoming' %}" aria-label="Back to Today">
       {% icon "chevron-down" 22 %}
     </a>
     <div class="ask-header-title">
-      <h1 id="askTitle">{% if thread.title %}{{ thread.title }}{% else %}LifeOS{% endif %}</h1>
-      <p>{% if is_past %}Past chat · {{ past_label }}{% else %}Private to you{% endif %}</p>
+      <h1>{% if thread.title %}<button type="button" class="ask-title-btn" data-open-dialog="askChatSheet" aria-haspopup="dialog"><span id="askTitle">{{ thread.title }}</span>{% icon "chevron-down" 14 %}</button>{% else %}<span id="askTitle">LifeOS</span>{% endif %}</h1>
+      <p id="askSub">{% if is_past %}Past chat · {{ past_label }}{% else %}Private to you{% endif %}</p>
     </div>
     <div class="ask-header-actions">
       <a class="icon-btn" href="{% url 'web:ask_history' %}" data-open-dialog="askHistory" aria-haspopup="dialog" aria-label="Chat history">
         {% icon "history" 22 %}
       </a>
-      <form method="post" action="{% url 'web:ask_new' %}" class="ask-new-form"{% if not is_past %} data-ask-new{% endif %}>
+      <form method="post" action="{% url 'web:ask_new' %}" class="ask-new-form" data-ask-new>
         {% csrf_token %}
         <button type="submit" class="icon-btn" aria-label="New chat">
           {% icon "compose" 20 %}
@@ -37,6 +38,8 @@
         {% for item in items %}
           {% if item.kind == "user" %}
             {% include "web/_ask_user_bubble.html" with user_text=item.text attachment=item.attachment %}
+          {% elif item.kind == "day" %}
+            {% include "web/_ask_day.html" with label=item.label %}
           {% else %}
             {% include "web/_ask_reply_item.html" with item=item %}
           {% endif %}
@@ -52,21 +55,15 @@
     </div>
   </main>
 
-  {% if is_past %}
-  <footer class="ask-composer ask-past">
-    <div class="ask-composer-inner ask-past-inner">
-      <p class="ask-past-text">Past chats are read-only for now.</p>
-      <a class="btn btn-tinted btn-block" href="{% url 'web:ask' %}">{% if has_current_chat %}Back to your current chat{% else %}Start a new chat{% endif %}</a>
-    </div>
-  </footer>
-  {% else %}
   <footer class="ask-composer">
     <div class="ask-composer-inner">
+      {% if not is_past %}
       <div class="chips ask-chips" aria-label="Suggestions">
         {% for chip in suggestion_chips %}
         <button type="button" class="chip" data-ask-prompt="{{ chip }}">{{ chip }}</button>
         {% endfor %}
       </div>
+      {% endif %}
 
       <div class="ask-file-pill" id="askFilePill" hidden>
         <span class="ask-file-pill-name">{% icon "paperclip" 16 %}<span id="askFileName"></span></span>
@@ -75,6 +72,7 @@
 
       <form method="post" action="{% url 'web:ask_send' %}" enctype="multipart/form-data" class="ask-form" id="askForm" data-ask-send>
         {% csrf_token %}
+        {% if is_past %}<input type="hidden" name="chat" id="askChatId" value="{{ thread.pk }}">{% endif %}
         <div class="ask-attach-wrap">
           <input type="file"
                  id="askFile"
@@ -91,7 +89,7 @@
                   class="ask-input"
                   rows="1"
                   maxlength="8000"
-                  placeholder="Ask LifeOS…"
+                  placeholder="{% if is_past %}Carry on this chat…{% else %}Ask LifeOS…{% endif %}"
                   enterkeyhint="send"></textarea>
         <button type="submit" class="icon-btn ask-send" id="askSendBtn" aria-label="Send message">
           {% icon "arrow-up" 20 %}
@@ -99,7 +97,6 @@
       </form>
     </div>
   </footer>
-  {% endif %}
 </div>
 
 <dialog class="drawer is-left ask-history" id="askHistory" aria-labelledby="askHistoryHeading">
@@ -120,4 +117,6 @@
     {% include "web/_ask_history_list.html" %}
   </div>
 </dialog>
+
+{% include "web/_ask_chat_sheet.html" with chat=thread %}
 {% endblock %}
