@@ -830,6 +830,11 @@ class AgentThread(models.Model):
     title_source = models.CharField(max_length=10, choices=TitleSource.choices, default=TitleSource.AUTO)
     preview = models.CharField(max_length=200, blank=True, default="")
     search_text = models.TextField(blank=True, default="")
+    # Carrying on a web chat written under an older prompt version starts a
+    # new thread linked to it; the history list shows the chain as one chat.
+    continues = models.OneToOneField(
+        "self", on_delete=models.SET_NULL, null=True, blank=True, related_name="continued_by"
+    )
 
     class Meta:
         ordering = ["-last_activity_at"]

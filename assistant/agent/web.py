@@ -29,7 +29,7 @@ from .documents import (
     upload_context,
     upload_mime,
 )
-from .history import refresh_thread_index_quietly
+from .history import chain_head, earlier_chat_text, refresh_thread_index_quietly, thread_chain
 from .loop import PROMPT_VERSION, append_input, run_turn
 from .photos import DEFAULT_CAPTION, IMAGE_MIMES, MAX_PHOTO_BYTES
 from .proposals import ToolInputError, context_outcomes
@@ -115,6 +115,44 @@ def thread_for(user, role: str) -> AgentThread:
     return thread
 
 
+def resume_thread(user, thread: AgentThread) -> AgentThread:
+    """Make a past web chat the open one, so the next message carries it on.
+
+    A chat written under the current prompt version reopens as it was. One
+    from an older version can't be replayed, so a new thread continues it and
+    its first turn is told what was said. Returns the thread the next message
+    goes to. Callers must make sure no web job is queued or running first.
+    """
+    now = timezone.now()
+    head = chain_head(thread)
+    with transaction.atomic():
+        AgentThread.objects.filter(
+            channel=AgentThread.Channel.WEB,
+            web_user=user,
+            closed_at__isnull=True,
+        ).exclude(pk=head.pk).update(closed_at=now)
+        if head.prompt_version == PROMPT_VERSION:
+            head.closed_at = None
+            head.last_activity_at = now
+            head.save(update_fields=["closed_at", "last_activity_at"])
+            return head
+        if head.closed_at is None:
+            head.closed_at = now
+            head.save(update_fields=["closed_at"])
+        return AgentThread.objects.create(
+            channel=AgentThread.Channel.WEB,
+            role=head.role,
+            web_user=user,
+            last_activity_at=now,
+            prompt_version=PROMPT_VERSION,
+            continues=head,
+            title=head.title,
+            title_source=head.title_source,
+            preview=head.preview,
+            search_text=head.search_text,
+        )
+
+
 def close_thread(user) -> bool:
     """Close any open web thread for this user (used by New chat)."""
     return bool(
@@ -131,6 +169,12 @@ SHARE_AUTO_APPLY_NOTE = (
     "New events, tasks, notes and reminders you propose are added straight away, without a Confirm tap, "
     "so only propose ones the instruction asks for. Edits, cancellations and Homebase changes still wait "
     "for the speaker to confirm in Ask."
+)
+EARLIER_CHAT_NOTE = (
+    "The speaker reopened an earlier chat from the history list, so this conversation carries on from it. "
+    "Earlier messages were written under an older version of LifeOS and are summarised below as background only: "
+    "anything asked or proposed there was for then, so don't act on it unless the speaker asks again. "
+    "Earlier conversation:"
 )
 SHARE_NO_INSTRUCTION_NOTE = (
     "This message came from the iPhone share sheet without an instruction. "
@@ -154,6 +198,7 @@ def build_context_note(
     outcome_note: str | None = None,
     upload_note: str = "",
     share: str = "",
+    earlier_chat: str = "",
 ) -> str:
     """Trusted per-turn facts, sent as a system message after the user's words."""
     now = timezone.localtime()
@@ -179,6 +224,9 @@ def build_context_note(
         lines.append(SHARE_AUTO_APPLY_NOTE)
     elif share == "bare":
         lines.append(SHARE_NO_INSTRUCTION_NOTE)
+    if earlier_chat:
+        lines.append(EARLIER_CHAT_NOTE)
+        lines.append(earlier_chat)
     return "\n".join(lines)
 
 
@@ -412,6 +460,9 @@ def process_web_jobs(jobs: list[AgentJob], *, client=None) -> None:
             )
         )
         outcome_note, outcome_ids = context_outcomes(thread)
+        earlier_chat = ""
+        if first_turn and thread.continues_id:
+            earlier_chat = earlier_chat_text(thread_chain(thread)[:-1], speaker=speaker_name(account))
         system_content = build_context_note(
             thread=thread,
             account=account,
@@ -419,6 +470,7 @@ def process_web_jobs(jobs: list[AgentJob], *, client=None) -> None:
             outcome_note=outcome_note,
             upload_note=upload_note,
             share=share,
+            earlier_chat=earlier_chat,
         )
         batch_metadata = {**job.reply_metadata, "batch_id": job.pk}
         with transaction.atomic():

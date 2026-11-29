@@ -1,0 +1,32 @@
+{% load ui %}
+{% comment %}
+  Rename or delete a chat. Filled for the chat on screen; the history list's
+  Rename and Delete buttons point it at another chat (see app.js).
+{% endcomment %}
+<dialog class="sheet" id="askChatSheet" aria-labelledby="askChatSheetTitle">
+  <div class="sheet-head">
+    <button type="button" class="btn btn-plain" data-close-dialog>Cancel</button>
+    <h2 class="sheet-title" id="askChatSheetTitle">Chat</h2>
+    <span></span>
+  </div>
+  <div class="sheet-body">
+    <form method="post" action="{% if chat %}{% url 'web:ask_rename' chat.pk %}{% endif %}" class="form" id="askRenameForm">
+      {% csrf_token %}
+      <input type="hidden" name="next" value="{{ request.get_full_path }}">
+      <div class="form-group">
+        <div class="field">
+          <label class="field-label" for="askRenameInput">Name</label>
+          <input class="input title-input" id="askRenameInput" name="title" maxlength="120" required autocomplete="off" value="{{ chat.title }}">
+        </div>
+      </div>
+      <button type="submit" class="btn btn-primary btn-lg btn-block">Save name</button>
+    </form>
+    <form method="post" action="{% if chat %}{% url 'web:ask_delete' chat.pk %}{% endif %}" class="ask-delete-form" id="askDeleteForm"
+          data-confirm="Delete “{{ chat.title }}”? This can't be undone.">
+      {% csrf_token %}
+      <input type="hidden" name="next" value="{{ request.get_full_path }}">
+      <button type="submit" class="btn btn-danger btn-lg btn-block">{% icon "trash" %} Delete chat</button>
+      <p class="ask-delete-help">Removes the conversation with its photos, files and documents. Events, tasks, notes and reminders it added stay, and so do saved memories.</p>
+    </form>
+  </div>
+</dialog>

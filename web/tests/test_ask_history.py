@@ -7,6 +7,7 @@ import json
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -16,7 +17,19 @@ from assistant.agent.loop import PROMPT_VERSION
 from assistant.agent.web import close_thread
 from assistant.agent.worker import claim_next_jobs, run_jobs
 from assistant.tests.test_agent import FakeClient, reply, text, tool_use
-from core.models import AgentMessage, AgentProposal, AgentThread, HouseholdMember, WebAccount
+from core.models import (
+    AgentJob,
+    AgentMemory,
+    AgentMessage,
+    AgentProposal,
+    AgentThread,
+    AgentUpload,
+    AuditLog,
+    GeneratedDocument,
+    HouseholdMember,
+    Task,
+    WebAccount,
+)
 from web.tests.test_ask import FRAGMENT, WEB_ASK_SETTINGS
 
 User = get_user_model()
@@ -51,6 +64,7 @@ def make_chat(user, role, *, turns, days_ago=0, closed=True, channel=AgentThread
             content_json=json.dumps(answer_blocks),
             stop_reason="end_turn",
         )
+    AgentMessage.objects.filter(thread=thread).update(created_at=moment)
     if index:
         refresh_thread_index(thread)
     return thread
@@ -121,7 +135,8 @@ class AskHistoryTests(TestCase):
         self.assertIn("Long day shifts Monday", thread.search_text)
 
         page = self.client.get(reverse("web:ask"))
-        self.assertContains(page, '<h1 id="askTitle">What&#x27;s on this week?</h1>', html=False)
+        self.assertContains(page, '<span id="askTitle">What&#x27;s on this week?</span>', html=False)
+        self.assertContains(page, 'data-open-dialog="askChatSheet"')
 
     def test_a_title_the_person_chose_is_kept(self):
         thread = make_chat(self.ike, self.ike_role, turns=[("Boiler quote?", "It's £85.")])
@@ -159,7 +174,7 @@ class AskHistoryTests(TestCase):
         # The open chat is the one on screen.
         self.assertContains(page, 'class="ask-history-row is-active"')
 
-    def test_past_chat_is_read_only_and_private(self):
+    def test_past_chat_page_and_privacy(self):
         past = make_chat(self.ike, self.ike_role, turns=[("Boiler service quote", "Found it: the annual service is £85.")], days_ago=1)
         current = make_chat(self.ike, self.ike_role, turns=[("What's on today?", "Clinic all day.")], closed=False)
         wifes = make_chat(self.wife, self.wife_role, turns=[("Private", "Answer.")])
@@ -171,10 +186,10 @@ class AskHistoryTests(TestCase):
         self.assertContains(page, "Boiler service quote")
         self.assertContains(page, "Found it: the annual service is £85.")
         self.assertContains(page, "Past chat · yesterday")
-        self.assertContains(page, "Past chats are read-only for now.")
-        self.assertContains(page, "Back to your current chat")
-        self.assertNotContains(page, 'id="askForm"')
-        self.assertNotContains(page, "data-ask-chat")
+        self.assertContains(page, 'id="askForm"')
+        self.assertContains(page, f'<input type="hidden" name="chat" id="askChatId" value="{past.pk}">', html=False)
+        self.assertContains(page, "Carry on this chat…")
+        self.assertNotContains(page, "data-ask-prompt")
         self.assertContains(page, f'href="{reverse("web:ask_chat", args=[past.pk])}" aria-current="page"')
 
         self.assertEqual(self.client.get(reverse("web:ask_chat", args=[wifes.pk])).status_code, 404)
@@ -182,11 +197,6 @@ class AskHistoryTests(TestCase):
         self.assertRedirects(self.client.get(reverse("web:ask_chat", args=[current.pk])), reverse("web:ask"))
         self.client.logout()
         self.assertEqual(self.client.get(reverse("web:ask_chat", args=[past.pk])).status_code, 302)
-
-    def test_past_chat_offers_a_new_chat_when_none_is_open(self):
-        past = make_chat(self.ike, self.ike_role, turns=[("Boiler service quote", "It's £85.")], days_ago=3)
-        self.client.force_login(self.ike)
-        self.assertContains(self.client.get(reverse("web:ask_chat", args=[past.pk])), "Start a new chat")
 
     def test_pending_suggestion_in_a_past_chat_shows_as_expired(self):
         self.client.force_login(self.ike)
@@ -271,3 +281,219 @@ class AskHistoryTests(TestCase):
         self.assertEqual(web.preview, "It's £85.")
         self.assertIn("Boiler service quote", web.search_text)
         self.assertEqual(telegram.title, "")
+
+
+@override_settings(**WEB_ASK_SETTINGS)
+class CarryOnChatTests(TestCase):
+    def setUp(self):
+        self.ike = User.objects.create_user(username="ike", password="pw123456!")
+        self.wife = User.objects.create_user(username="wife", first_name="Ada", password="pw123456!")
+        WebAccount.objects.create(user=self.ike, role=HouseholdMember.Role.IKE)
+        WebAccount.objects.create(user=self.wife, role=HouseholdMember.Role.WIFE)
+        self.role = HouseholdMember.Role.IKE
+        self.client.force_login(self.ike)
+
+    def send(self, message, chat=None):
+        data = {"message": message}
+        if chat is not None:
+            data["chat"] = chat
+        return self.client.post(reverse("web:ask_send"), data, **FRAGMENT)
+
+    def test_sending_from_a_past_chat_reopens_it(self):
+        past = make_chat(self.ike, self.role, turns=[("Boiler service quote?", "It's £85, Tuesday at 8am.")], days_ago=1)
+        current = make_chat(self.ike, self.role, turns=[("What's on today?", "Clinic all day.")], closed=False)
+
+        response = self.send("Still need that slot, add it", chat=past.pk)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Still need that slot, add it")
+        self.assertContains(response, 'aria-label="Today"')
+        past.refresh_from_db()
+        current.refresh_from_db()
+        self.assertIsNone(past.closed_at)
+        self.assertIsNotNone(current.closed_at)
+
+        client = FakeClient(reply(text("Added to your calendar.")))
+        run_jobs(claim_next_jobs(), client=client)
+        self.assertIn("Boiler service quote?", json.dumps(client.calls[0]["messages"]))
+        self.assertEqual(AgentMessage.objects.filter(thread=current).count(), 3)
+        self.assertEqual(AgentThread.objects.get(web_user=self.ike, closed_at__isnull=True), past)
+        self.assertFalse(AgentThread.objects.filter(continues=past).exists())
+
+        page = self.client.get(reverse("web:ask"))
+        self.assertContains(page, "It&#x27;s £85, Tuesday at 8am.")
+        self.assertContains(page, "Added to your calendar.")
+        self.assertContains(page, 'aria-label="Yesterday"')
+        self.assertContains(page, 'aria-label="Today"')
+        self.assertRedirects(self.client.get(reverse("web:ask_chat", args=[past.pk])), reverse("web:ask"))
+
+    def test_a_chat_from_an_older_version_carries_on_in_a_linked_thread(self):
+        past = make_chat(self.ike, self.role, turns=[("Car insurance renewal date?", "Your policy renews on 2 November.")], days_ago=30)
+        AgentThread.objects.filter(pk=past.pk).update(prompt_version="older")
+
+        self.send("Did I renew it?", chat=past.pk)
+        new = AgentThread.objects.get(continues=past)
+        self.assertIsNone(new.closed_at)
+        self.assertEqual(new.prompt_version, PROMPT_VERSION)
+        self.assertEqual(new.title, "Car insurance renewal date?")
+
+        client = FakeClient(reply(text("I can't see a renewal email yet.")))
+        run_jobs(claim_next_jobs(), client=client)
+        sent = client.calls[0]["messages"]
+        self.assertEqual([m["role"] for m in sent], ["user", "system"])
+        context = sent[1]["content"]
+        self.assertIn("reopened an earlier chat", context)
+        self.assertIn("Ike: Car insurance renewal date?", context)
+        self.assertIn("LifeOS: Your policy renews on 2 November.", context)
+
+        # One chat in the list and in search, showing both parts.
+        page = self.client.get(reverse("web:ask"))
+        self.assertContains(page, "Your policy renews on 2 November.")
+        self.assertContains(page, "I can&#x27;t see a renewal email yet.")
+        self.assertContains(page, f'href="{reverse("web:ask_chat", args=[new.pk])}"')
+        self.assertNotContains(page, f'href="{reverse("web:ask_chat", args=[past.pk])}"')
+        results = self.client.get(reverse("web:ask_history"), {"q": "policy renews"}, **FRAGMENT)
+        self.assertContains(results, "1 chat mentions")
+        self.assertContains(results, reverse("web:ask_chat", args=[new.pk]))
+
+        # The old link leads to the chat; carrying on again reopens the linked thread.
+        self.assertRedirects(self.client.get(reverse("web:ask_chat", args=[past.pk])), reverse("web:ask"))
+        close_thread(self.ike)
+        self.assertRedirects(
+            self.client.get(reverse("web:ask_chat", args=[past.pk])), reverse("web:ask_chat", args=[new.pk])
+        )
+        self.send("And the car tax?", chat=past.pk)
+        self.assertEqual(AgentThread.objects.filter(web_user=self.ike).count(), 2)
+        new.refresh_from_db()
+        self.assertIsNone(new.closed_at)
+
+    def test_cannot_carry_on_a_past_chat_while_lifeos_is_replying(self):
+        past = make_chat(self.ike, self.role, turns=[("Boiler?", "£85.")], days_ago=1)
+        self.send("What's on today?")
+        response = self.send("Back to the boiler", chat=past.pk)
+        self.assertContains(response, "still replying", status_code=409)
+        past.refresh_from_db()
+        self.assertIsNotNone(past.closed_at)
+        self.assertEqual(AgentJob.objects.count(), 1)
+
+    def test_a_rejected_message_leaves_the_past_chat_closed(self):
+        past = make_chat(self.ike, self.role, turns=[("Boiler?", "£85.")], days_ago=1)
+        response = self.send("   ", chat=past.pk)
+        self.assertEqual(response.status_code, 400)
+        past.refresh_from_db()
+        self.assertIsNotNone(past.closed_at)
+        self.assertFalse(AgentJob.objects.exists())
+
+    def test_only_your_own_web_chats_can_be_carried_on(self):
+        wifes = make_chat(self.wife, HouseholdMember.Role.WIFE, turns=[("Private", "Answer.")])
+        telegram = make_chat(self.ike, self.role, turns=[("Hi", "Hello")], channel=AgentThread.Channel.TELEGRAM)
+        for chat in (wifes.pk, telegram.pk, "abc"):
+            self.assertEqual(self.send("hello", chat=chat).status_code, 404)
+        self.assertFalse(AgentJob.objects.exists())
+        wifes.refresh_from_db()
+        self.assertIsNotNone(wifes.closed_at)
+
+
+@override_settings(**WEB_ASK_SETTINGS)
+class RenameAndDeleteChatTests(TestCase):
+    def setUp(self):
+        self.ike = User.objects.create_user(username="ike", password="pw123456!")
+        self.wife = User.objects.create_user(username="wife", first_name="Ada", password="pw123456!")
+        WebAccount.objects.create(user=self.ike, role=HouseholdMember.Role.IKE)
+        WebAccount.objects.create(user=self.wife, role=HouseholdMember.Role.WIFE)
+        self.role = HouseholdMember.Role.IKE
+        self.client.force_login(self.ike)
+
+    def test_rename(self):
+        chat = make_chat(self.ike, self.role, turns=[("Can you find the boiler quote?", "£85.")], days_ago=1)
+        url = reverse("web:ask_rename", args=[chat.pk])
+        chat_url = reverse("web:ask_chat", args=[chat.pk])
+        self.assertEqual(self.client.get(url).status_code, 405)
+
+        self.assertRedirects(self.client.post(url, {"title": "  Boiler   service ", "next": chat_url}), chat_url)
+        chat.refresh_from_db()
+        self.assertEqual(chat.title, "Boiler service")
+        self.assertEqual(chat.title_source, AgentThread.TitleSource.USER)
+        refresh_thread_index(chat)
+        chat.refresh_from_db()
+        self.assertEqual(chat.title, "Boiler service")
+
+        self.client.post(url, {"title": "   ", "next": chat_url})
+        chat.refresh_from_db()
+        self.assertEqual(chat.title, "Boiler service")
+
+        self.assertRedirects(self.client.post(url, {"title": "Boiler", "next": "https://example.com/"}), chat_url)
+
+        wifes = make_chat(self.wife, HouseholdMember.Role.WIFE, turns=[("Private", "Answer.")])
+        self.assertEqual(self.client.post(reverse("web:ask_rename", args=[wifes.pk]), {"title": "Mine"}).status_code, 404)
+        wifes.refresh_from_db()
+        self.assertEqual(wifes.title, "Private")
+
+    def test_delete_removes_the_chat_and_its_files_but_keeps_what_it_added(self):
+        photo = SimpleUploadedFile("receipt.png", b"\x89PNG fake image", content_type="image/png")
+        self.client.post(reverse("web:ask_send"), {"message": "Add task Book MOT", "attachment": photo}, **FRAGMENT)
+        run_jobs(claim_next_jobs(), client=FakeClient(
+            reply(tool_use("propose_task", {"title": "Book MOT", "assigned_to": "ike"}), stop_reason="tool_use"),
+            reply(text("Ready to add that.")),
+        ))
+        proposal = AgentProposal.objects.get()
+        self.client.post(reverse("web:ask_proposal_confirm", args=[proposal.pk]), **FRAGMENT)
+        self.assertTrue(Task.objects.filter(title="Book MOT").exists())
+
+        thread = proposal.thread
+        job = AgentJob.objects.get(thread=thread)
+        self.assertIn('"type": "image"', "".join(AgentMessage.objects.filter(thread=thread).values_list("content_json", flat=True)))
+        AgentUpload.objects.create(job=job, role=self.role, filename="notes.txt", mime_type="text/plain", text="private notes")
+        GeneratedDocument.objects.create(role=self.role, thread=thread, title="Letter", filename="letter.docx", content="Dear", data=b"docx")
+        AgentMemory.objects.create(role=self.role, text="Prefers morning appointments")
+        other = make_chat(self.ike, self.role, turns=[("Boiler?", "£85.")], days_ago=2)
+
+        response = self.client.post(reverse("web:ask_delete", args=[thread.pk]), {"next": reverse("web:ask")})
+        self.assertRedirects(response, reverse("web:ask"), fetch_redirect_response=False)
+        self.assertFalse(AgentThread.objects.filter(pk=thread.pk).exists())
+        self.assertFalse(AgentMessage.objects.filter(thread_id=thread.pk).exists())
+        self.assertFalse(AgentProposal.objects.exists())
+        self.assertFalse(AgentJob.objects.filter(pk=job.pk).exists())
+        self.assertFalse(AgentUpload.objects.exists())
+        self.assertFalse(GeneratedDocument.objects.exists())
+        self.assertTrue(Task.objects.filter(title="Book MOT").exists())
+        self.assertTrue(AgentMemory.objects.exists())
+        self.assertTrue(AgentThread.objects.filter(pk=other.pk).exists())
+        log = AuditLog.objects.get(action="agent_web_chat_deleted")
+        self.assertEqual(log.details["threads"], 1)
+        self.assertEqual(log.details["jobs"], 1)
+        self.assertGreater(log.details["messages"], 0)
+        self.assertNotIn("Book MOT", json.dumps(log.details))
+
+        page = self.client.get(reverse("web:ask"))
+        self.assertContains(page, "Chat deleted.")
+        self.assertNotContains(page, "Add task Book MOT")
+
+    def test_delete_removes_every_part_of_a_carried_on_chat_and_leaves_its_page(self):
+        old = make_chat(self.ike, self.role, turns=[("Car insurance?", "Renews 2 Nov.")], days_ago=30)
+        new = make_chat(self.ike, self.role, turns=[("Did I renew?", "Not yet.")], days_ago=1)
+        AgentThread.objects.filter(pk=new.pk).update(continues=old)
+
+        response = self.client.post(
+            reverse("web:ask_delete", args=[old.pk]), {"next": reverse("web:ask_chat", args=[new.pk])}
+        )
+        self.assertRedirects(response, reverse("web:ask"))
+        self.assertFalse(AgentThread.objects.filter(pk__in=[old.pk, new.pk]).exists())
+
+    def test_delete_waits_for_a_reply_and_is_private(self):
+        chat = make_chat(self.ike, self.role, turns=[("Boiler?", "£85.")], days_ago=1)
+        self.client.post(reverse("web:ask_send"), {"message": "What's on today?"}, **FRAGMENT)
+        self.client.post(reverse("web:ask_delete", args=[chat.pk]))
+        self.assertTrue(AgentThread.objects.filter(pk=chat.pk).exists())
+        self.assertContains(self.client.get(reverse("web:ask")), "Wait for LifeOS to finish replying")
+
+        wifes = make_chat(self.wife, HouseholdMember.Role.WIFE, turns=[("Private", "Answer.")])
+        self.assertEqual(self.client.post(reverse("web:ask_delete", args=[wifes.pk])).status_code, 404)
+        self.assertEqual(self.client.get(reverse("web:ask_delete", args=[chat.pk])).status_code, 405)
+        self.assertTrue(AgentThread.objects.filter(pk=wifes.pk).exists())
+
+    def test_history_rows_offer_rename_and_delete(self):
+        chat = make_chat(self.ike, self.role, turns=[("Boiler service quote", "£85.")], days_ago=1)
+        page = self.client.get(reverse("web:ask"))
+        self.assertContains(page, f'data-rename-url="{reverse("web:ask_rename", args=[chat.pk])}"')
+        self.assertContains(page, f'data-delete-url="{reverse("web:ask_delete", args=[chat.pk])}"')
+        self.assertContains(page, 'id="askChatSheet"')
