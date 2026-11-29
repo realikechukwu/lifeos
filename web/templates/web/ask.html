@@ -5,25 +5,30 @@
 
 {% block app_shell %}
 <div class="ask-shell"
-     data-ask-chat
+     {% if not is_past %}data-ask-chat
      data-updates-url="{% url 'web:ask_updates' %}"
      data-last-message-id="{{ last_message_id }}"
-     data-polling="{% if polling %}true{% else %}false{% endif %}">
+     data-polling="{% if polling %}true{% else %}false{% endif %}"{% endif %}>
 
   <header class="ask-header">
     <a class="icon-btn" href="{% url 'web:upcoming' %}" aria-label="Back to Today">
       {% icon "chevron-down" 22 %}
     </a>
     <div class="ask-header-title">
-      <h1>LifeOS</h1>
-      <p>Private to you</p>
+      <h1 id="askTitle">{% if thread.title %}{{ thread.title }}{% else %}LifeOS{% endif %}</h1>
+      <p>{% if is_past %}Past chat · {{ past_label }}{% else %}Private to you{% endif %}</p>
     </div>
-    <form method="post" action="{% url 'web:ask_new' %}" class="ask-new-form" data-ask-new>
-      {% csrf_token %}
-      <button type="submit" class="icon-btn" aria-label="New chat">
-        {% icon "compose" 20 %}
-      </button>
-    </form>
+    <div class="ask-header-actions">
+      <a class="icon-btn" href="{% url 'web:ask_history' %}" data-open-dialog="askHistory" aria-haspopup="dialog" aria-label="Chat history">
+        {% icon "history" 22 %}
+      </a>
+      <form method="post" action="{% url 'web:ask_new' %}" class="ask-new-form"{% if not is_past %} data-ask-new{% endif %}>
+        {% csrf_token %}
+        <button type="submit" class="icon-btn" aria-label="New chat">
+          {% icon "compose" 20 %}
+        </button>
+      </form>
+    </div>
   </header>
 
   <main class="ask-messages" id="main" role="log" aria-live="polite" aria-label="Conversation with LifeOS">
@@ -47,6 +52,14 @@
     </div>
   </main>
 
+  {% if is_past %}
+  <footer class="ask-composer ask-past">
+    <div class="ask-composer-inner ask-past-inner">
+      <p class="ask-past-text">Past chats are read-only for now.</p>
+      <a class="btn btn-tinted btn-block" href="{% url 'web:ask' %}">{% if has_current_chat %}Back to your current chat{% else %}Start a new chat{% endif %}</a>
+    </div>
+  </footer>
+  {% else %}
   <footer class="ask-composer">
     <div class="ask-composer-inner">
       <div class="chips ask-chips" aria-label="Suggestions">
@@ -86,5 +99,25 @@
       </form>
     </div>
   </footer>
+  {% endif %}
 </div>
+
+<dialog class="drawer is-left ask-history" id="askHistory" aria-labelledby="askHistoryHeading">
+  <div class="drawer-head ask-history-head">
+    <h2 class="ask-history-heading" id="askHistoryHeading">Chats</h2>
+    <form method="post" action="{% url 'web:ask_new' %}" class="ask-new-form">
+      {% csrf_token %}
+      <button type="submit" class="icon-btn" aria-label="New chat">{% icon "compose" 20 %}</button>
+    </form>
+    <button type="button" class="icon-btn" data-close-dialog aria-label="Close chats">{% icon "x" 18 %}</button>
+  </div>
+  <form class="search ask-history-search" method="get" action="{% url 'web:ask_history' %}" role="search" data-live="#askHistoryList" data-live-keep-url>
+    {% icon "search" 18 %}
+    <label class="visually-hidden" for="askHistorySearch">Search chats</label>
+    <input type="search" id="askHistorySearch" name="q" placeholder="Search chats" autocomplete="off" enterkeyhint="search">
+  </form>
+  <div class="drawer-body ask-history-body">
+    {% include "web/_ask_history_list.html" %}
+  </div>
+</dialog>
 {% endblock %}

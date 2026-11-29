@@ -1,0 +1,33 @@
+<div class="ask-history-list" id="askHistoryList">
+  {% if history_query %}
+    <p class="ask-history-note" role="status">
+      {% if history_results %}
+        {% if history_capped %}Your latest {{ history_results|length }} chats that mention{% else %}{{ history_results|length }} chat{{ history_results|length|pluralize }} mention{{ history_results|length|pluralize:"s," }}{% endif %} “{{ history_query }}”
+      {% else %}
+        No chats mention “{{ history_query }}”
+      {% endif %}
+    </p>
+    {% if history_results %}
+    <ul class="ask-history-rows">
+      {% for row in history_results %}{% include "web/_ask_history_row.html" %}{% endfor %}
+    </ul>
+    {% endif %}
+  {% elif history_groups %}
+    {% for group in history_groups %}
+    <section class="ask-history-group" aria-labelledby="askHistoryGroup{{ forloop.counter }}">
+      <h3 class="ask-history-label" id="askHistoryGroup{{ forloop.counter }}">{{ group.label }}</h3>
+      <ul class="ask-history-rows">
+        {% for row in group.rows %}{% include "web/_ask_history_row.html" %}{% endfor %}
+      </ul>
+    </section>
+    {% endfor %}
+    {% if history_more %}
+    <p class="ask-history-note">Showing your latest 200 chats. Search to find older ones.</p>
+    {% endif %}
+  {% else %}
+    <div class="ask-history-empty">
+      <p class="ask-history-empty-title">No chats yet</p>
+      <p>Your conversations with LifeOS are kept here, so you can come back to them.</p>
+    </div>
+  {% endif %}
+</div>

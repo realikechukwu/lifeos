@@ -29,6 +29,7 @@ from .documents import (
     upload_context,
     upload_mime,
 )
+from .history import refresh_thread_index_quietly
 from .loop import PROMPT_VERSION, append_input, run_turn
 from .photos import DEFAULT_CAPTION, IMAGE_MIMES, MAX_PHOTO_BYTES
 from .proposals import ToolInputError, context_outcomes
@@ -434,6 +435,8 @@ def process_web_jobs(jobs: list[AgentJob], *, client=None) -> None:
                 )
         job.thread = thread
         job.reply_metadata = batch_metadata
+        # Title the chat in the history list before the reply arrives.
+        refresh_thread_index_quietly(thread)
 
     ctx = ToolContext(
         role=account.role,
@@ -446,6 +449,7 @@ def process_web_jobs(jobs: list[AgentJob], *, client=None) -> None:
     )
     if not job.reply_metadata.get("model_finished"):
         result = run_turn(thread, ctx, client=client)
+        refresh_thread_index_quietly(thread)
         job.reply_text = result.text
         last_msg_id = (
             thread.messages.filter(role=AgentMessage.Role.ASSISTANT)

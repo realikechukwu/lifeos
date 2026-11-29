@@ -1,0 +1,174 @@
+"""What the Ask history list shows for a web chat: a title, a one-line preview
+and plain search text, all taken from the visible conversation.
+
+Stored messages keep photos and PDFs as base64 inside their JSON, so the list
+and search read these derived AgentThread columns instead of the messages.
+Everything here works on plain role strings so the backfill migration can use
+it with historical models.
+"""
+
+import json
+import logging
+import re
+
+from core.models import AgentThread
+
+from .loop import REFUSAL_REPLY
+
+logger = logging.getLogger(__name__)
+
+USER = "user"
+ASSISTANT = "assistant"
+TITLE_CHARS = 60
+PREVIEW_CHARS = 160
+SEARCH_TEXT_CHARS = 200_000
+SHARED_TEXT_PREFIX = "Text shared from another app:"
+
+
+def message_blocks(message) -> list:
+    """A stored message's content blocks, preferring the exact JSON text."""
+    if message.content_json:
+        try:
+            loaded = json.loads(message.content_json)
+            if isinstance(loaded, list):
+                return loaded
+        except ValueError:
+            pass
+    return message.content if isinstance(message.content, list) else []
+
+
+def attachment_label(names: list[str], photos: int) -> str:
+    """"letter.pdf", "Photo", or "letter.pdf, form.docx, 2 photos"."""
+    parts = list(names)
+    if photos == 1:
+        parts.append("Photo")
+    elif photos > 1:
+        parts.append(f"{photos} photos")
+    return ", ".join(parts)
+
+
+def user_display(blocks: list) -> tuple[str, str]:
+    """Return (visible text, attachment label) for a stored user message, or ('', '') for tool results."""
+    if not blocks or all(isinstance(b, dict) and b.get("type") == "tool_result" for b in blocks):
+        return "", ""
+    first_text = ""
+    names: list[str] = []
+    photos = 0
+    pdf_without_name = 0
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        btype = block.get("type")
+        if btype == "text":
+            raw = str(block.get("text") or "").strip()
+            if raw.startswith("Untrusted uploaded document: "):
+                names.append(raw.removeprefix("Untrusted uploaded document: ").strip())
+            elif raw == "Untrusted photo sent by the speaker:":
+                continue
+            elif raw.startswith("Untrusted ") and "extracted text:" in raw:
+                continue
+            elif not first_text:
+                first_text = raw
+        elif btype == "image":
+            photos += 1
+        elif btype == "document" and not names:
+            pdf_without_name += 1
+    if not names and pdf_without_name:
+        names = ["PDF document"]
+    return first_text, attachment_label(names, photos)
+
+
+def assistant_display(blocks: list, stop_reason: str) -> str:
+    """The user-visible reply text of a stored assistant message."""
+    if stop_reason == "tool_use":
+        return ""
+    parts = [
+        str(b.get("text") or "").strip()
+        for b in blocks
+        if isinstance(b, dict) and b.get("type") == "text" and str(b.get("text") or "").strip()
+    ]
+    text = "\n\n".join(parts)
+    if stop_reason == "refusal" and not text:
+        return REFUSAL_REPLY
+    if stop_reason == "max_tokens":
+        text = (text + "\n\n(I ran out of room there; ask me to continue.)").strip()
+    return text
+
+
+def _one_line(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _plain(text: str) -> str:
+    """Drop the light Markdown replies use, so previews and search read as words."""
+    text = re.sub(r"(\*\*|__|`)", "", text)
+    return re.sub(r"(?m)^\s*(#{1,6}\s+|[-•*]\s+)", "", text)
+
+
+def clip(text: str, limit: int) -> str:
+    """Shorten to `limit` characters at a word boundary, ending with an ellipsis."""
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 1]
+    space = cut.rfind(" ")
+    if space > limit // 2:
+        cut = cut[:space]
+    return cut.rstrip(" ,.;:-") + "…"
+
+
+def make_title(user_text: str, attachment: str) -> str:
+    text = user_text
+    if text.startswith(SHARED_TEXT_PREFIX):
+        text = "Shared: " + text.removeprefix(SHARED_TEXT_PREFIX)
+    line = _one_line(text) or attachment
+    return clip(line, TITLE_CHARS) if line else ""
+
+
+def summarise(messages) -> dict:
+    """Title, preview and search text for a chat's messages, oldest first."""
+    first_user = None
+    latest_reply = ""
+    parts: list[str] = []
+    for message in messages:
+        if message.role == USER:
+            text, attachment = user_display(message_blocks(message))
+            if text or attachment:
+                first_user = first_user or (text, attachment)
+                if text:
+                    parts.append(text)
+        elif message.role == ASSISTANT:
+            reply = assistant_display(message_blocks(message), message.stop_reason)
+            if reply:
+                latest_reply = reply
+                parts.append(_plain(reply))
+    title = make_title(*first_user) if first_user else ""
+    preview_source = latest_reply or (first_user[0] if first_user else "")
+    return {
+        "title": title,
+        "preview": clip(_one_line(_plain(preview_source)), PREVIEW_CHARS),
+        "search_text": "\n".join(parts)[:SEARCH_TEXT_CHARS],
+    }
+
+
+def refresh_thread_index(thread: AgentThread) -> None:
+    """Recompute a web chat's history columns from its messages.
+
+    Idempotent, so it is safe after a retry. A title written by Claude or
+    typed by the person is never replaced.
+    """
+    messages = thread.messages.order_by("id").only("role", "content_json", "stop_reason")
+    summary = summarise(messages)
+    fields = {"preview": summary["preview"], "search_text": summary["search_text"]}
+    if thread.title_source == AgentThread.TitleSource.AUTO:
+        fields["title"] = summary["title"]
+    AgentThread.objects.filter(pk=thread.pk).update(**fields)
+    for name, value in fields.items():
+        setattr(thread, name, value)
+
+
+def refresh_thread_index_quietly(thread: AgentThread) -> None:
+    """Like refresh_thread_index, but never lets the history list block a reply."""
+    try:
+        refresh_thread_index(thread)
+    except Exception:  # noqa: BLE001 - the reply matters more than the list entry
+        logger.exception("agent_history_index_failed thread=%s", thread.pk)

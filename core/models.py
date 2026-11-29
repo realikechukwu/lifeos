@@ -800,6 +800,11 @@ class AgentThread(models.Model):
         EMAIL = "email", "Email"
         WEB = "web", "Web"
 
+    class TitleSource(models.TextChoices):
+        AUTO = "auto", "From the first message"
+        CLAUDE = "claude", "Written by Claude"
+        USER = "user", "Renamed by the person"
+
     channel = models.CharField(max_length=20, choices=Channel.choices)
     role = models.CharField(max_length=20, choices=HouseholdMember.Role.choices)
     email_thread_id = models.CharField(max_length=64, unique=True, null=True, blank=True)
@@ -818,6 +823,13 @@ class AgentThread(models.Model):
     last_activity_at = models.DateTimeField()
     closed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    # What the Ask history list shows; web chats refresh these after each turn
+    # (assistant.agent.history). search_text holds only the visible words, so
+    # photo and file data inside messages never match a search.
+    title = models.CharField(max_length=120, blank=True, default="")
+    title_source = models.CharField(max_length=10, choices=TitleSource.choices, default=TitleSource.AUTO)
+    preview = models.CharField(max_length=200, blank=True, default="")
+    search_text = models.TextField(blank=True, default="")
 
     class Meta:
         ordering = ["-last_activity_at"]

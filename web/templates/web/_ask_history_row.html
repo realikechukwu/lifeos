@@ -1,0 +1,7 @@
+<li>
+  <a class="ask-history-row{% if row.is_active %} is-active{% endif %}" href="{{ row.url }}"{% if row.is_active %} aria-current="page"{% endif %}>
+    <span class="ask-history-title">{% if row.title_parts %}{{ row.title_parts.0 }}<mark>{{ row.title_parts.1 }}</mark>{{ row.title_parts.2 }}{% else %}{{ row.title }}{% endif %}</span>
+    <span class="ask-history-when tabular">{{ row.when }}</span>
+    {% if row.snippet or row.preview %}<span class="ask-history-preview">{% if row.snippet %}{{ row.snippet.0 }}<mark>{{ row.snippet.1 }}</mark>{{ row.snippet.2 }}{% else %}{{ row.preview }}{% endif %}</span>{% endif %}
+  </a>
+</li>
